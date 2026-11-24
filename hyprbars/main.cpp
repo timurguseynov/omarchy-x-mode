@@ -626,16 +626,26 @@ static int luaGroupable(lua_State* L) {
     return 1;
 }
 
-static void writeXModeFiles(bool on) {
+// The runtime line is the plugin's: it says what the flag is right now, and the
+// shell reads it to hide the dock. That is the whole of what this writes.
+//
+// `~/.local/state/omarchy-x-mode/enabled` is *not* written here, on purpose. It is
+// the user's choice, owned by the bar toggle (Toggle.qml), and the pack's own off
+// path reads it at load to decide which branch the config takes. Writing it from
+// here made a runtime call -- the off path, a nest scenario, someone probing with
+// `hyprctl eval` -- flip the persisted choice: the desktop came back off after the
+// next reload with nobody having asked for it. Divergence between the two is
+// legitimate for exactly as long as a runtime call lasts: the flag is the truth
+// for the session, the file for the next one.
+static void writeXModeState(bool on) {
     const auto  line    = on ? "on\n" : "off\n";
     const char* runtime = std::getenv("XDG_RUNTIME_DIR");
     const auto  rt      = std::format("{}/omarchy-x-mode.state", runtime && *runtime ? runtime : "/tmp");
     writeStateFile(rt, line);
-    const char* home = std::getenv("HOME");
-    if (home && *home)
-        writeStateFile(std::format("{}/.local/state/omarchy-x-mode/enabled", home), line);
 }
 
+// The user's choice, read once at plugin init so the flag starts where the last
+// session left it. Only the bar toggle writes this file (see writeXModeState).
 static bool readPersistedXMode() {
     const char* home = std::getenv("HOME");
     if (!home || !*home)
@@ -654,7 +664,7 @@ static void applyXMode(bool on) {
     if (!g_pGlobalState)
         return;
     if (g_pGlobalState->xModeOn == on) {
-        writeXModeFiles(on);
+        writeXModeState(on);
         return;
     }
     g_pGlobalState->xModeOn = on;
@@ -664,7 +674,7 @@ static void applyXMode(bool on) {
         if (b)
             b->applyEnabled();
     }
-    writeXModeFiles(on);
+    writeXModeState(on);
     if (g_pGlobalState->xModeEvent)
         (void)g_pGlobalState->xModeEvent->emit({on});
     if (g_pEventManager)

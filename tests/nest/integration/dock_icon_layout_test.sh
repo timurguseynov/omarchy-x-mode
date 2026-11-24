@@ -16,7 +16,8 @@ assert_eq "$h" 72 "two icons, the gap between them and the padding (got $h)"
 
 # Every icon's point has to land inside the card.
 for i in 0 1; do
-  read -r px py <<<"$(dock_icon_point "$i")"
+  point="$(dock_icon_point "$i")" || fail "no dock point for icon $i"
+  read -r px py <<<"$point"
   assert_between "$px" "$x" $((x + w)) "icon $i's x is inside the card"
   assert_between "$py" "$y" $((y + h)) "icon $i's y is inside the card"
 done

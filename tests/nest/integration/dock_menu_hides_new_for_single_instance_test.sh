@@ -9,6 +9,10 @@
 # nothing would close.
 . "$(dirname "$0")/../../lib.sh"
 
+# The menu these rows belong to: the snapshot is per class, so a stale menu from
+# another icon cannot answer the wait.
+MENU_CLASS=foot
+
 entry="$NEST_STATE/home/.local/share/applications/foot.desktop"
 mkdir -p "$(dirname "$entry")"
 cat > "$entry" <<DESKTOP
@@ -24,11 +28,13 @@ dock_start
 open_window foot
 dock_settle
 
-read -r px py <<<"$(dock_icon_point "$(dock_icon_index foot)")"
+point="$(dock_icon_point foot)" || fail "no dock point for foot (column: '$(dock_order)')"
+read -r px py <<<"$point"
 pointer_click "$px" "$py" right
 settle
 
-read -r rx ry <<<"$(dock_menu_row_point 0 4 "26 7 26 26 26")"
+row="$(dock_menu_row_point "$MENU_CLASS" 4)" || fail "no menu row 4 for $MENU_CLASS (snapshot: '$(tr '\n' ';' <"$DOCK_RUNTIME/omarchy-x-mode.dock-menu" 2>/dev/null || true)')"
+read -r rx ry <<<"$row"
 pointer_click "$rx" "$ry"
 settle
 

@@ -5,6 +5,10 @@
 # change and a dock that froze on Pin still looks fine.
 . "$(dirname "$0")/../../lib.sh"
 
+# The menu these rows belong to: the snapshot is per class, so a stale menu from
+# another icon cannot answer the wait.
+MENU_CLASS=kitty
+
 dock_start
 open_window foot
 open_window kitty
@@ -13,11 +17,13 @@ dock_settle
 assert_eq "$(dock_box | awk '{print $4}')" 72 "two running apps, no pins"
 
 # Pin kitty's icon, found by class: the column's order is the dock's.
-read -r px py <<<"$(dock_icon_point "$(dock_icon_index kitty)")"
+point="$(dock_icon_point kitty)" || fail "no dock point for kitty (column: '$(dock_order)')"
+read -r px py <<<"$point"
 pointer_click "$px" "$py" right
 settle
 
-read -r rx ry <<<"$(dock_menu_row_point 1 4 "26 7 26 7 26 26 26")"
+row="$(dock_menu_row_point "$MENU_CLASS" 4)" || fail "no menu row 4 for $MENU_CLASS (snapshot: '$(tr '\n' ';' <"$DOCK_RUNTIME/omarchy-x-mode.dock-menu" 2>/dev/null || true)')"
+read -r rx ry <<<"$row"
 pointer_click "$rx" "$ry"
 
 # Pin has to rebuild on that click. The 3s client reconcile would also move

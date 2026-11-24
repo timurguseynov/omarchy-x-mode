@@ -11,10 +11,16 @@ dock_settle
 assert_eq "$(group_size foot)" 2 "two windows share the group"
 
 nest_ctl dispatch "hl.dsp.focus({ window = 'class:foot' })" >/dev/null
-sleep 0.3
+# What the click handler compares against is the dock's own idea of the focused
+# app, and that arrives with its client snapshot -- not with the dispatch. A fixed
+# pause was the barrier that hid the gap: the click then went out with `active=`
+# (nothing), the dock's "already active" branch was skipped, and the scenario read
+# "clicking the focused app's icon switched tabs".
+dock_wait_focus foot || fail "the dock never learned that foot is focused"
 before="$(active_tab_index foot)"
 
-read -r px py <<<"$(dock_icon_point "$(dock_icon_index foot)")"
+point="$(dock_icon_point foot)" || fail "no dock point for foot (column: '$(dock_order)')"
+read -r px py <<<"$point"
 pointer_click "$px" "$py"
 settle
 

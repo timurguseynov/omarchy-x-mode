@@ -13,7 +13,8 @@ nest_ctl dispatch "hl.dsp.focus({ window = 'class:foot' })" >/dev/null
 sleep 0.3
 assert_eq "$(active_class)" foot "foot is focused to begin with"
 
-read -r px py <<<"$(dock_icon_point "$(dock_icon_index kitty)")"
+point="$(dock_icon_point kitty)" || fail "no dock point for kitty (column: '$(dock_order)')"
+read -r px py <<<"$point"
 pointer_click "$px" "$py"
 # Wait for the thing, not for a fixed pause: under five nests the dock's dispatch
 # can take longer than a settle, and asserting on the pause reported a lost click

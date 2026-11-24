@@ -88,6 +88,14 @@ Item {
   // it. Written only when the published list changes, the same moment the
   // icons move.
   readonly property string orderPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/omarchy-x-mode.dock-order"
+  // What the dock believes is focused, next to the column. A click on the app the
+  // user is already looking at is a no-op only when the dock *knows* it is active
+  // (`runMenuAction`/`activateApp` compare `app.cls === activeClass`), and that
+  // knowledge arrives with the client snapshot, not with the click. A scenario
+  // that clicked before the snapshot landed was clicking blind, and a fixed pause
+  // was the barrier that hid it: one full run then read "clicking the focused
+  // app's icon switched tabs" while the click log said `active=` (nothing).
+  readonly property string focusPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/omarchy-x-mode.dock-focus"
   // What the dock saw and what it did with it, one line per event, for the runs
   // where a click does nothing. A click that never reaches a handler and one the
   // handler throws away look identical from outside -- the app does not change --
@@ -392,6 +400,11 @@ Item {
     // Fresh entry for the class, same swap the rows use. menuApp stays the
     // open-time snapshot so the binding above never has to write it.
     var app = Logic.buildMenuActions(menuApp, apps, "", false).app
+    // What the dock decides to *do* is the one thing a scenario cannot infer
+    // from the pixels: a click meant for Pin that lands on Force Quit kills the
+    // app, and the test then reads "the fixture vanished" instead of "the wrong
+    // row was hit". One line, next to the press and the activate.
+    root.noteClick("action " + id + " " + (app ? app.cls : "null"))
     if (typeof id === "string" && id.indexOf("win:") === 0) {
       focusAddr(id.slice(4))
     } else if (typeof id === "string" && id.indexOf("ws:") === 0) {
@@ -408,8 +421,10 @@ Item {
       menuCloseDefer.pinCls = app ? app.cls : ""
     } else if (id === "close")
       closeApp(app)
-    else if (id === "forcequit")
+    else if (id === "forcequit") {
+      root.noteClick("forcequit " + (app ? app.cls : "null") + " addr=" + (app && app.bestAddr ? app.bestAddr : "none"))
       killApp(app)
+    }
     // The menu layer goes away on the next turn. Destroying it in this click
     // waits on a frame callback before the close or focus dispatch is written,
     // and the nest then never delivers that frame.
@@ -640,6 +655,17 @@ Item {
     path: root.orderPath
     printErrors: false
   }
+
+  FileView {
+    id: focusFile
+    path: root.focusPath
+    printErrors: false
+  }
+
+  // Published on every change, one class per line. Empty means "no client is
+  // focused as far as the dock knows" -- which is a state a scenario has to be
+  // able to see, because that is exactly when a click stops being a no-op.
+  onActiveClassChanged: focusFile.setText(root.activeClass + "\n")
 
   FileView {
     id: clickFile
@@ -1148,6 +1174,7 @@ Item {
         // state (open/app/rows) and the pick handling stay here.
         DockMenu {
           screen: modelData
+          cls: root.menuApp ? String(root.menuApp.cls || "") : ""
           open: root.menuOpen
           actions: root.menuActionsModel
           menuY: root.menuY

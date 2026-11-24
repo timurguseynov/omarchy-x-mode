@@ -23,6 +23,10 @@ expect=(
   "omarchy-switcher.cmd|quickshell/x-mode/Switcher.qml"
   "omarchy-snap-preview.cmd|hyprbars/dragSession.cpp"
   "omarchy-snap-preview.cmd|quickshell/x-mode/SnapPreview.qml"
+  "omarchy-x-mode.dock-focus|quickshell/x-mode/Dock.qml"
+  "omarchy-x-mode.dock-menu|quickshell/x-mode/DockMenu.qml"
+  "omarchy-x-mode.dock-menu|tests/lib.sh"
+  "omarchy-x-mode.dock-focus|tests/lib.sh"
   "omarchy-x-mode.tab-textures|hyprbars/barDeco.cpp"
   # The tabbar's + button writes this one; the dock reads it and launches.
   "omarchy-x-mode-launch.cmd|hyprbars/barDeco.cpp"

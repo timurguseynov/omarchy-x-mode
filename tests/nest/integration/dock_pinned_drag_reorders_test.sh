@@ -16,8 +16,10 @@ dock_settle
 before="$(python3 -c "import json;print(','.join(json.load(open('$(dock_pinned_file)'))))")"
 assert_eq "$before" foot,kitty "the pinned order starts as written"
 
-read -r x1 y1 <<<"$(dock_icon_point 0)"
-read -r x2 y2 <<<"$(dock_icon_point 1)"
+point="$(dock_icon_point 0)" || fail "no dock point for the first icon"
+read -r x1 y1 <<<"$point"
+point="$(dock_icon_point 1)" || fail "no dock point for the second icon"
+read -r x2 y2 <<<"$point"
 
 pointer_drag "$x1" "$y1" "$x2" "$y2"
 swapped() {

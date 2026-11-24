@@ -76,6 +76,11 @@ fail() {
   if [ -n "${DOCK_RUNTIME:-}" ] && [ -s "$order" ]; then
     echo "  dock column: $(tr '\n' ' ' < "$order")" >&2
   fi
+  if [ -n "${DOCK_RUNTIME:-}" ] && [ ! -s "$clicks" ] && [ -f "$NEST_STATE/dock.log" ]; then
+    echo "  dock log (last 6):" >&2
+    tail -6 "$NEST_STATE/dock.log" | sed 's/^/    /' >&2
+  fi
+  fixture_report
   exit 1
 }
 
@@ -348,6 +353,11 @@ nest_start() {
   # behind, and the next run would inherit it.
   rm -rf "$NEST_STATE/state" "$NEST_STATE/home"
   mkdir -p "$NEST_STATE/state" "$NEST_STATE/home" "$(dirname "$NEST_SETTINGS")"
+  # The fixture registry and the dock's click log are per run and per scenario: a
+  # line from the previous run answered `wait` with 127, which reads exactly like a
+  # fixture that died with an error, and old clicks in the log made the last eight
+  # lines somebody else's.
+  rm -f "$NEST_STATE/fixtures" 2>/dev/null || true # per run: fixtures_path is per slot
 
   # setsid makes this pid the process-group leader, so nest_stop can kill the
   # nest without the pattern match that would also kill every other slot.
@@ -696,6 +706,11 @@ for b in sys.stdin.read().split('instance ')[1:]:
 # Close every window in the nest, so each test starts from nothing.
 nest_clean() {
   local addrs a i
+  # The fixture registry is per scenario: the runner cleans between files, and a
+  # line from the previous scenario would be reported as if this scenario's app
+  # had died (its `wait` answers 127, which reads exactly like a crash).
+  rm -f "$(fixtures_path)" 2>/dev/null || true
+  rm -f "${DOCK_RUNTIME:-/nonexistent}/omarchy-x-mode.dock-clicks" 2>/dev/null || true
   addrs="$(nest_query addrs)"
   for a in $addrs; do
     # Out of its group before the client goes: Hyprland 0.56.2 segfaults when a
@@ -839,9 +854,52 @@ settle() { sleep 0.32; }
 
 # --- windows -----------------------------------------------------------------
 
+# --- fixtures: who died, and how -------------------------------------------
+#
+# A scenario's subject can be killed while the test runs, and the two ways are
+# different news: the dock's own Force Quit does it when a click lands on the
+# wrong menu row (Dock.qml killApp), and the harness does it when a cleanup or a
+# worker gives up. Without the exit status the failure only says "the app is not
+# there", which is what made a wrong-row click read as a dock flake.
+#
+# Every window a scenario opens is registered here as it is spawned; bash keeps a
+# background job's status until it is waited for, so `fixture_report` can say 137
+# (SIGKILL) long after the fact.
+# Resolved on every use, not at source time: the runner sources this file before a
+# worker knows its slot, so a path captured here pointed at slot 0 for every slot
+# and the per-scenario reset removed somebody else's file while this slot's
+# registry grew all run (the dump then listed pids from ten scenarios ago, and
+# `wait` on them answers 127 -- indistinguishable from a crash).
+fixtures_path() { printf '%s/fixtures' "${NEST_STATE:-/nonexistent}"; }
+
+fixture_register() { # CLASS PID
+  [ -n "${NEST_STATE:-}" ] || return 0
+  printf '%s %s\n' "$1" "$2" >>"$(fixtures_path)" 2>/dev/null || true
+}
+
+fixture_report() {
+  [ -s "$(fixtures_path)" ] || return 0
+  local cls pid
+  while read -r cls pid; do
+    [ -n "$cls" ] || continue
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "  fixture $cls pid=$pid alive" >&2
+      continue
+    fi
+    wait "$pid" 2>/dev/null
+    local st=$?
+    if [ "$st" -gt 128 ]; then
+      echo "  fixture $cls pid=$pid signal=$((st - 128)) (fixture_exit cause=signal)" >&2
+    else
+      echo "  fixture $cls pid=$pid exit=$st (fixture_exit cause=exit)" >&2
+    fi
+  done <"$(fixtures_path)"
+}
+
 open_window() { # CLASS [COUNT]
   local cls="$1" want="${2:-1}" i got
   env WAYLAND_DISPLAY="$(nest_display)" setsid "$cls" >/dev/null 2>&1 < /dev/null &
+  fixture_register "$cls" "$!"
   # Wait until the window is mapped and has a box, not merely listed. A fixed
   # pause after the count would sleep the same half second on every call, and a
   # step that reads the geometry right after would otherwise race the map.
@@ -864,6 +922,7 @@ open_command() { # CLASS COMMAND...
   local want i
   want=$(( $(count_class "$cls") + 1 ))
   env WAYLAND_DISPLAY="$(nest_display)" setsid "$@" >/dev/null 2>&1 < /dev/null &
+  fixture_register "$cls" "$!"
   for i in $(seq 1 60); do
     [ "$(count_class "$cls")" -ge "$want" ] && return 0
     sleep 0.1
@@ -1238,6 +1297,10 @@ dock_box() { # "X Y W H" of the dock's layer surface
   dock_layer_box x-mode-dock
 }
 
+# How many 250ms polls dock_icon_index spends waiting for a class to be published.
+# The scenarios run against a live dock; a contract test wants it short.
+DOCK_ICON_WAIT="${DOCK_ICON_WAIT:-20}"
+
 # The order the card is actually showing: one class per line in the file the
 # dock writes when its published list changes, as one line for assertions.
 dock_order() {
@@ -1269,19 +1332,6 @@ for output in (json.load(sys.stdin) or {}).values():
                 print(layer['x'], layer['y'], layer['w'], layer['h'])
                 raise SystemExit
 raise SystemExit(1)"
-}
-
-# Middle of icon INDEX in the dock column. The card is iconSize + 2*pad wide,
-# the column is centred in it, and the icons stack with DOCK_SPACING between
-# them, so the first icon's centre is pad + iconSize/2 from the card's top.
-#
-# This only holds while the column is one block of icons: with both pinned and
-# running apps there is a 1px separator between them, and everything after it is
-# one separator plus two spacings lower.
-dock_icon_point() { # INDEX
-  local x y w h
-  read -r x y w h <<<"$(dock_box)"
-  python3 -c "print($x + $w // 2, $y + $DOCK_PAD + $DOCK_ICON // 2 + $1 * ($DOCK_ICON + $DOCK_SPACING))"
 }
 
 # Wait for the dock to pick up the current window list. It re-queries 120ms
@@ -1339,15 +1389,105 @@ else:
 # the remembered running order, and a class it has not seen yet sorted by name.
 # That is not the order the scenario opened its windows in, so aiming by index
 # clicks whatever the dock happened to put there.
-dock_icon_index() { # CLASS
-  local i=0 c
-  for c in $(dock_order); do
-    if [ "$c" = "$1" ]; then
-      echo "$i"
-      return 0
-    fi
-    i=$((i + 1))
+dock_icon_index() { # CLASS|INDEX
+  # An index is passed through: the layout scenario asks for a position, not for an
+  # app. A class has to be *looked up*, and the column is published asynchronously
+  # by the dock (when its list changes), so a lookup can legitimately come back
+  # empty for a moment.
+  case "$1" in
+    '' | *[!0-9]*) ;;
+    *) echo "$1"; return 0 ;;
+  esac
+  local want="$1" i n c
+  # A class that is not there yet is not index 0: the old version returned 1 with
+  # no output, the caller's `read` took the empty line, and the point helper then
+  # died inside python ("+  * (26 + 6)") instead of saying what the column held.
+  # Wait, like dock_wait_order waits for a whole order, then name the column.
+  for i in $(seq 1 $((DOCK_ICON_WAIT * NEST_SLOW))); do
+    n=0
+    for c in $(dock_order); do
+      if [ "$c" = "$want" ]; then
+        echo "$n"
+        return 0
+      fi
+      n=$((n + 1))
+    done
+    sleep 0.25
   done
+  echo "dock_icon_index: no '$want' in the dock column ('$(dock_order)')" >&2
+  return 1
+}
+
+# Middle of a dock icon, by CLASS (waits for it to be published) or by INDEX.
+# Two checked numbers or a nonzero exit with the reason: the caller's shell is what
+# reports the failure, because a status set inside a command substitution is gone
+# by the time the scenario looks at it.
+dock_icon_point() { # CLASS|INDEX
+  local idx x y w h prev=""
+  idx="$(dock_icon_index "$1")" || return 1
+  # Two identical reads of the layer box, then the point from that box: the card
+  # resizes when the dock's list changes, and a point computed from the box before
+  # the resize lands outside the icon -- the click then reaches the dock's overlay
+  # and nothing is logged, which reads as "the dock ignored the click". A snapshot
+  # that is merely old is not a snapshot that is ready.
+  local i stable=0
+  for i in $(seq 1 $((20 * NEST_SLOW))); do
+    h=""
+    read -r x y w h <<<"$(dock_box 2>/dev/null)"
+    # No box at all is a different answer from a box that keeps moving: the dock is
+    # not up, and no amount of waiting will make it stable.
+    if [ -z "${h:-}" ]; then
+      echo "dock_icon_point: the dock layer box is not 'x y w h' ('$x $y $w $h')" >&2
+      return 1
+    fi
+    if [ "$x $y $w $h" = "$prev" ]; then
+      stable=1
+      break
+    fi
+    prev="$x $y $w $h"
+    sleep 0.1
+  done
+  # Running out of attempts is a failure, not a point from the last box seen: the
+  # loop exists because a card that is still resizing gives a click that lands off
+  # the icon, and a helper that answered anyway would make exactly the race it was
+  # written against indistinguishable from a synchronised read.
+  if [ "$stable" != 1 ]; then
+    echo "dock_icon_point: the dock layer never held still (last '$x $y $w $h')" >&2
+    return 1
+  fi
+  local f
+  for f in "$x" "$y" "$w" "$h"; do
+    case "$f" in
+      '' | *[!0-9-]*)
+        echo "dock_icon_point: the dock layer box is not 'x y w h' ('$x $y $w $h')" >&2
+        return 1
+        ;;
+    esac
+  done
+  # Data goes in as arguments, never into the source: a missing value used to turn
+  # the arithmetic into a SyntaxError that read like a bad test instead of a bad
+  # observation.
+  python3 - "$x" "$y" "$w" "$DOCK_PAD" "$DOCK_ICON" "$DOCK_SPACING" "$idx" <<'PY'
+import sys
+x, y, w, pad, icon, spacing, idx = (int(v) for v in sys.argv[1:8])
+print(x + w // 2, y + pad + icon // 2 + idx * (icon + spacing))
+PY
+}
+
+# Wait until the dock's own snapshot says CLASS is the focused app. The dock
+# learns focus from its client query, which lands after the focus dispatch, so a
+# scenario that clicks on a fixed pause can click while the dock still believes
+# nothing is focused -- and then the click is not the no-op the scenario meant to
+# test. Reads what the dock published, not what Hyprland says: the question is
+# what the click handler will compare against.
+dock_wait_focus() { # CLASS
+  local want="$1" i got
+  for i in $(seq 1 $((40 * NEST_SLOW))); do
+    got="$(tr -d '\n' <"$DOCK_RUNTIME/omarchy-x-mode.dock-focus" 2>/dev/null)"
+    [ "$got" = "$want" ] && return 0
+    sleep 0.1
+  done
+  echo "dock_wait_focus: the dock still calls '$got' focused, not '$want'" >&2
   return 1
 }
 
@@ -1411,44 +1551,66 @@ dock_pin() {
 # expects (26 for a row, 7 for a separator), so the click documents the structure
 # it is aiming at. The card is 240 wide and sits left of the dock, aligned with
 # the icon it was opened from.
-dock_menu_row_point() { # ICON_INDEX ROW_INDEX "26 7 26 ..."
-  local dx dy _ _
-  read -r dx dy _ _ <<<"$(dock_box)"
-  # The menu is a layer of its own and is not up in the same breath as the
-  # click. Its width is the screen the card is placed against; the point is
-  # meaningless until that width exists.
-  local screen_w screen_h i
-  # A 50ms poll keeps the nest's socket busy, and the menu's own commit then
-  # waits behind it. A wider gap lets the layer finish mapping before the click.
-  # Fifteen seconds, not five: the menu is a Quickshell surface on a machine that
-  # may be running five nests at once, and five was what made the dock-menu
-  # scenarios fail in a full run and pass on their own.
-  for i in $(seq 1 $((60 * NEST_SLOW))); do
-    read -r _ _ screen_w screen_h <<<"$(dock_layer_box x-mode-dock-menu 2>/dev/null || true)"
-    [ -n "${screen_w:-}" ] && [ "$screen_w" -ge 100 ] && break
-    screen_w=""
-    sleep 0.25
+# Middle of row ROW of the menu opened for CLASS, from the card the dock has
+# actually laid out (`omarchy-x-mode.dock-menu`: `class`, one `row <index> <id> <x>
+# <y> <w> <h>` per row, then `ready 1`).
+#
+# There used to be a model here instead: fixed row heights and a copy of the card's
+# clamping formula. A menu that grew a row moved every row, so a click aimed at Pin
+# reached Force Quit -- which kills the app -- and the run read "the fixture
+# vanished", or "the pin row wrote nothing", while the dock's own click log said
+# `action pin` only when the model happened to be right. The rows come from the dock
+# now, and a wait on `ready 1` for this class makes "open" and "still laying out"
+# different states.
+# Wait until the dock dispatched ACTION for CLASS, read from its own click log.
+# The assertion that follows a row click says what the row was *meant* to do; this
+# says what the dock actually did with it, which is the difference between "the
+# click was lost" and "the click landed on the neighbouring row".
+dock_wait_action() { # CLASS ACTION
+  local cls="$1" action="$2" i log last
+  log="$DOCK_RUNTIME/omarchy-x-mode.dock-clicks"
+  for i in $(seq 1 $((40 * NEST_SLOW))); do
+    grep -qx "action $action $cls" <(sed 's/^[0-9.]* //' "$log" 2>/dev/null) && return 0
+    sleep 0.1
   done
-  [ -n "${screen_w:-}" ] || fail "the dock menu did not open"
-  # The card's own height decides where it lands: DockMenu clamps it to the
-  # screen, so a menu that grew a row (Force Quit) is pushed up near the bottom
-  # edge and every row moves with it. Modelling only "the card sits at the icon"
-  # aimed above the row that was meant, and the scenario then clicked a
-  # neighbour -- which read as "the row did nothing".
-  python3 -c "
-rows = [int(x) for x in '$3'.split()]
-idx = $2
-screen_w, screen_h, dock_x, dock_y = $screen_w, $screen_h, $dx, $dy
-gaps_out = 5           # Style.gapsOut: half of general:gaps_out
-card_w, menu_pad = 240, 12
-card_h = sum(rows) + 2 * (len(rows) - 1) + menu_pad
-card_x = screen_w - gaps_out - 40 - card_w - gaps_out * 2
-card_y = max(8, min(screen_h - card_h - 8, dock_y + $1 * 32))
-offset = 6
-for i in range(idx):
-    offset += rows[i] + 2
-print(card_x + card_w // 2, card_y + offset + rows[idx] // 2)
-"
+  last="$(sed 's/^[0-9.]* //' "$log" 2>/dev/null | tail -3 | tr '\n' '|')"
+  echo "dock_wait_action: the dock never dispatched '$action' for '$cls' (last: ${last:-none})" >&2
+  return 1
+}
+
+dock_menu_row_point() { # CLASS ROW
+  local want_cls="$1" want_row="$2" out i
+  for i in $(seq 1 $((60 * NEST_SLOW))); do
+    if out="$(python3 - "$DOCK_RUNTIME/omarchy-x-mode.dock-menu" "$want_cls" "$want_row" 2>/dev/null <<'PY'
+import sys
+path, want_cls, want_row = sys.argv[1], sys.argv[2], int(sys.argv[3])
+try:
+    lines = [l.split() for l in open(path)]
+except OSError:
+    raise SystemExit(1)
+cur, ready, rows = None, False, {}
+for f in lines:
+    if not f:
+        continue
+    if f[0] == "class":
+        cur = f[1]
+    elif f[0] == "ready":
+        ready = f[1] == "1"
+    elif f[0] == "row" and cur == want_cls and len(f) >= 7:
+        rows[int(f[1])] = (int(f[3]), int(f[4]), int(f[5]), int(f[6]))
+if not ready or want_row not in rows:
+    raise SystemExit(1)
+x, y, w, h = rows[want_row]
+print(x + w // 2, y + h // 2)
+PY
+)"; then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "dock_menu_row_point: no row $want_row for '$want_cls' in the menu snapshot ('$(tr '\n' '; ' <"$DOCK_RUNTIME/omarchy-x-mode.dock-menu" 2>/dev/null || true)')" >&2
+  return 1
 }
 
 # --- pointer -----------------------------------------------------------------

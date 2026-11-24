@@ -1,4 +1,5 @@
 import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
 import QtQuick
 import qs.Commons
@@ -15,6 +16,10 @@ Item {
   id: root
 
   required property var screen
+  // The class this menu was opened for. A snapshot is only interesting for the
+  // menu a scenario just opened: a stale one from the previous menu must not
+  // satisfy a wait.
+  property string cls: ""
   property bool open: false
   property var actions: []
   // Screen Y of the icon the menu was opened from.
@@ -26,6 +31,31 @@ Item {
 
   signal pick(string id)
   signal close()
+
+  // What the card is showing, in global coordinates, for the runs where a click
+  // lands on a neighbour.
+  //
+  // The test side used to compute a row's place from fixed row heights and its own
+  // copy of the clamping formula. A menu that grew a row moved every row, so a
+  // click meant for Pin reached Force Quit -- which kills the app -- and the
+  // scenario then read "the fixture vanished" instead of "the wrong row was hit".
+  // One full run dispatched `action pin` where Force Quit was expected, and another
+  // read an empty pinned file. The rows are published as they are laid out, and a
+  // reader waits for `ready 1` for the class it opened.
+  readonly property string snapshotPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/omarchy-x-mode.dock-menu"
+
+  function writeSnapshot(lines) {
+    menuSnapshot.setText(lines.length > 0 ? lines.join("\n") + "\n" : "closed\n")
+  }
+
+  onOpenChanged: if (!root.open) writeSnapshot([])
+  onClsChanged: if (!root.open) writeSnapshot([])
+
+  FileView {
+    id: menuSnapshot
+    path: root.snapshotPath
+    printErrors: false
+  }
 
   Loader {
     active: root.open
@@ -61,6 +91,29 @@ Item {
           }
         }
 
+        // The card as laid out: one line per row with the id it will dispatch and
+        // the rectangle the pointer has to be in, then `ready 1` once every row of
+        // this menu is in it.
+        function publishRows() {
+          if (!root.open || menuRows.count <= 0 || menuCol.implicitHeight <= 0)
+            return
+          var lines = ["class " + (root.cls || "")]
+          for (var r = 0; r < menuRows.count; r++) {
+            var row = menuRows.itemAt(r)
+            var action = root.actions[r]
+            if (!row || !action)
+              return
+            lines.push("row " + r + " " + action.id + " "
+              + Math.round(root.screen.x + menuCard.x + menuCol.x + row.x) + " "
+              + Math.round(root.screen.y + menuCard.y + menuCol.y + row.y) + " "
+              + Math.round(row.width) + " " + Math.round(row.height))
+          }
+          lines.push("ready 1")
+          root.writeSnapshot(lines)
+        }
+
+        Component.onCompleted: publishRows()
+
         MouseArea {
           anchors.fill: parent
           onClicked: root.close()
@@ -74,6 +127,8 @@ Item {
           // Align the popup with the icon it was opened from (the card's
           // pad puts the first row at the icon's top).
           y: Math.max(8, Math.min(root.screen.height - height - 8, root.menuY - root.pad))
+          onYChanged: publishRows()
+          onHeightChanged: publishRows()
           radius: root.dockRadius
           color: Util.alpha(Color.background, 0.97)
           border.color: Util.alpha(Color.foreground, 0.2)
@@ -81,6 +136,7 @@ Item {
 
           Column {
             id: menuCol
+            onImplicitHeightChanged: publishRows()
             anchors {
               left: parent.left
               right: parent.right
@@ -90,6 +146,7 @@ Item {
             spacing: 2
 
             Repeater {
+              id: menuRows
               model: root.actions
 
               delegate: Rectangle {
@@ -99,6 +156,7 @@ Item {
                 height: (modelData.id === "sep" || modelData.id === "sep2") ? 7 : 26
                 color: (modelData.id !== "sep" && modelData.id !== "sep2" && rowMouse.containsMouse && modelData.enabled)
                   ? Util.alpha(Color.foreground, 0.12) : "transparent"
+                onYChanged: publishRows()
 
                 Rectangle {
                   visible: modelData.id === "sep" || modelData.id === "sep2"

@@ -7,6 +7,10 @@
 # Rows: New, separator, the two windows, separator, Pin, Quit.
 . "$(dirname "$0")/../../lib.sh"
 
+# The menu these rows belong to: the snapshot is per class, so a stale menu from
+# another icon cannot answer the wait.
+MENU_CLASS=foot
+
 dock_start
 open_window foot
 open_window foot 2
@@ -24,11 +28,13 @@ for a in $order; do
 done
 assert_ne "$other" "" "there is another window of the app"
 
-read -r px py <<<"$(dock_icon_point "$(dock_icon_index foot)")"
+point="$(dock_icon_point foot)" || fail "no dock point for foot (column: '$(dock_order)')"
+read -r px py <<<"$point"
 pointer_click "$px" "$py" right
 settle
 
-read -r rx ry <<<"$(dock_menu_row_point 0 3 "26 7 26 26 7 26 26 26")"
+row="$(dock_menu_row_point "$MENU_CLASS" 3)" || fail "no menu row 3 for $MENU_CLASS (snapshot: '$(tr '\n' ';' <"$DOCK_RUNTIME/omarchy-x-mode.dock-menu" 2>/dev/null || true)')"
+read -r rx ry <<<"$row"
 pointer_click "$rx" "$ry"
 # Same rule as the icon click: the row's focus is a dispatch through the dock,
 # and a settle is a fixed guess at how long that takes.

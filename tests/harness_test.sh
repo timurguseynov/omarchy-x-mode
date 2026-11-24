@@ -170,3 +170,76 @@ copy=$(line_of 'install -m644 .*"\$HYPRBARS_SO" ' "$install_block")
 [ "$release_i" -lt "$copy" ] || fail "do_install copies the plugin over a loaded .so"
 
 echo "  ok   the installer unloads the plugin before it copies or removes the .so"
+
+# --- the coordinate helpers --------------------------------------------------
+#
+# The dock publishes its column when the list changes, so a scenario that reads it
+# immediately after a right click can look at the previous one. The old
+# dock_icon_index() answered "not there" with an empty line and status 1; the
+# caller passed that empty value into dock_icon_point(), which interpolated it into
+# python and died with `SyntaxError: invalid syntax` -- a broken test, not a broken
+# observation, and the reason a full run could go red on dock_menu_pin.
+#
+# Three contracts, no nest: no empty answer, a wait for a class that is published
+# late, and a named refusal when it never comes.
+export DOCK_RUNTIME="$TMP/dock-rt"
+mkdir -p "$DOCK_RUNTIME"
+ORDER="$DOCK_RUNTIME/omarchy-x-mode.dock-order"
+DOCK_ICON_WAIT=6
+
+# An empty column is a refusal with the column in the message, not index 0.
+err="$TMP/err"
+if got="$(dock_icon_index foot 2>"$err")"; then
+  fail "dock_icon_index answered '$got' for a class the column does not have"
+fi
+[ -z "$got" ] || fail "dock_icon_index printed '$got' for a missing class"
+grep -q "no 'foot'" "$err" || fail "dock_icon_index did not name the class it could not find (stderr: $(cat "$err"))"
+
+# A class published a moment later is waited for, not missed.
+( sleep 0.3; printf 'org.quickshell\nfoot\n' >"$ORDER" ) &
+late_writer=$!
+got="$(dock_icon_index foot)" || { kill "$late_writer" 2>/dev/null; fail "dock_icon_index gave up on a class that was published 0.3s later"; }
+wait "$late_writer" 2>/dev/null || true
+[ "$got" = 1 ] || fail "dock_icon_index answered '$got' for foot at index 1"
+
+# An index is passed through untouched: the layout scenario asks for a position.
+[ "$(dock_icon_index 0)" = 0 ] || fail "dock_icon_index no longer passes an index through"
+[ "$(dock_icon_index 3)" = 3 ] || fail "dock_icon_index mangles a bare index"
+
+# And the point itself never dies inside python: a dock layer that is not there is
+# a named refusal too.
+dock_layer_box() { return 1; }
+if got="$(dock_icon_point 0 2>"$err")"; then
+  fail "dock_icon_point answered '$got' with no dock layer"
+fi
+grep -q "not 'x y w h'" "$err" || fail "dock_icon_point did not say the dock layer was missing (stderr: $(cat "$err"))"
+
+echo "  ok   the dock coordinate helpers wait for a class and refuse with a reason"
+
+# A dock layer that never holds still is a refusal, not a point. The stability loop
+# in dock_icon_point exists because a card that is still resizing gives a click that
+# lands off the icon; a helper that answered with the last box it saw would make the
+# race it was written against look like a synchronised read.
+NEST_STATE="$TMP/nest-state"
+mkdir -p "$NEST_STATE"
+count="$TMP/boxes-read"
+printf '0\n' >"$count"
+dock_box() { # two valid boxes, alternating, so every read is a number and none repeats
+  local n
+  n="$(cat "$count")"
+  n=$((n + 1))
+  printf '%s\n' "$n" >"$count"
+  if [ $((n % 2)) -eq 1 ]; then
+    printf '100 200 40 72\n'
+  else
+    printf '100 200 40 79\n'
+  fi
+}
+DOCK_ICON_WAIT=3
+if got="$(dock_icon_point 0 2>"$err")"; then
+  fail "dock_icon_point answered '$got' while the dock layer kept changing"
+fi
+[ -z "$got" ] || fail "dock_icon_point printed '$got' for an unstable dock layer"
+grep -q "never held still" "$err" || fail "dock_icon_point did not name an unstable dock layer (stderr: $(cat "$err"))"
+
+echo "  ok   a dock layer that never holds still is a refusal, not a point"

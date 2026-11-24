@@ -51,7 +51,17 @@
 // it has to be one number and not one per bar; renderTabs only writes when its
 // bar's number changes, which leaves the file showing the bar that last moved.
 // Kept here rather than on the bar so the observation needs no new member there.
-static std::unordered_map<const CHyprBar*, size_t> g_tabTexCounts;
+// What each bar last published: the size of its texture cache and the tab title it
+// drew for it. The title is part of it because the count alone is an event, not a
+// state: a scenario that clears the file and then retitles a tab to the same number
+// of tabs never saw a write, and read "the plugin published nothing" -- which says
+// nothing about whether the bar rendered (one full run failed exactly that way,
+// while the group was two windows and the title loop had reached its end).
+struct STabTexPublished {
+    size_t      count = 0;
+    std::string title;
+};
+static std::unordered_map<const CHyprBar*, STabTexPublished> g_tabTexCounts;
 
 // One physical mouse press is delivered to every bar. Record which press we
 // already handled so a later bar cannot act on the same click (see
@@ -1161,17 +1171,23 @@ void CHyprBar::renderTabs(CBox* barBox, const float scale, const float a) {
     // How many title textures this bar's cache holds, published so a scenario can
     // see whether the cache is bounded: with the erasure above it is the tabs on
     // screen, so a grouped window whose title keeps changing holds one texture
-    // per tab and not one per title it has ever had. Written only when the number
-    // changed since this bar last published it, so a still tabbar costs no file
-    // write per frame. The tmp+rename is writeStateFile's, so a reader never sees
+    // per tab and not one per title it has ever had.
+    //
+    // Written when the number *or* the title it drew changed, so a still tabbar
+    // costs no file write per frame while a retitled one publishes every title it
+    // processed. The number alone was a change-only event: a scenario that cleared
+    // the file and then retitled a tab to the same number of tabs never saw a
+    // write and read "the plugin published nothing", which says nothing about
+    // whether the bar drew. The tmp+rename is writeStateFile's, so a reader never sees
     // a half-written number; the last value that *was* written is kept even when
     // the write fails, so a failed write retries on the next frame instead of
     // being remembered as published.
-    const size_t TABTEXS = m_tabTexs.size();
-    if (auto it = g_tabTexCounts.find(this); it == g_tabTexCounts.end() || it->second != TABTEXS) {
+    const size_t      TABTEXS = m_tabTexs.size();
+    const std::string LASTKEY = drawnKeys.empty() ? std::string{} : drawnKeys.back();
+    if (auto it = g_tabTexCounts.find(this); it == g_tabTexCounts.end() || it->second.count != TABTEXS || it->second.title != LASTKEY) {
         const char* runtime = std::getenv("XDG_RUNTIME_DIR");
         if (writeStateFile(std::format("{}/omarchy-x-mode.tab-textures", runtime && *runtime ? runtime : "/tmp"), std::format("{}\n", TABTEXS)))
-            g_tabTexCounts[this] = TABTEXS;
+            g_tabTexCounts[this] = STabTexPublished{TABTEXS, LASTKEY};
     }
 }
 
