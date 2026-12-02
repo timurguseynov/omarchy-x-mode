@@ -28,9 +28,7 @@ for a in $order; do
 done
 assert_ne "$other" "" "there is another window of the app"
 
-point="$(dock_icon_point foot)" || fail "no dock point for foot (column: '$(dock_order)')"
-read -r px py <<<"$point"
-pointer_click "$px" "$py" right
+dock_click_right foot || fail "no dock right click for foot (column: '$(dock_order)')"
 settle
 
 row="$(dock_menu_row_point "$MENU_CLASS" 3)" || fail "no menu row 3 for $MENU_CLASS (snapshot: '$(tr '\n' ';' <"$DOCK_RUNTIME/omarchy-x-mode.dock-menu" 2>/dev/null || true)')"
@@ -38,7 +36,18 @@ read -r rx ry <<<"$row"
 pointer_click "$rx" "$ry"
 # Same rule as the icon click: the row's focus is a dispatch through the dock,
 # and a settle is a fixed guess at how long that takes.
-wait_until 5 '[ "$(active_address)" = "$other" ]' || fail "the window row did not focus that window (got $(active_address))"
+# What the click was aimed at, on failure: the snapshot row it came from, the
+# point, and the layer the compositor had. "The row did nothing" is three different
+# bugs -- the point outside the card, the card not mapped, the row's action not
+# dispatched -- and these three numbers tell them apart.
+row_diag() {
+  echo "  diag: point $rx,$ry from row 3" >&2
+  echo "  diag: snapshot: $(tr '\n' ';' <"$DOCK_RUNTIME/omarchy-x-mode.dock-menu" 2>/dev/null || true)" >&2
+  echo "  diag: menu layer: $(dock_layer_box x-mode-dock-menu 2>/dev/null || echo none)" >&2
+  echo "  diag: dock layer: $(dock_layer_box x-mode-dock 2>/dev/null || echo none)" >&2
+  echo "  diag: clicks: $(sed 's/^[0-9.]* //' "$DOCK_RUNTIME/omarchy-x-mode.dock-clicks" 2>/dev/null | tail -12 | tr '\n' '|')" >&2
+}
+wait_until 5 '[ "$(active_address)" = "$other" ]' || { row_diag; fail "the window row did not focus that window (got $(active_address), want $other)"; }
 assert_eq "$(active_address)" "$other" "the window row focuses that window"
 
 dock_stop

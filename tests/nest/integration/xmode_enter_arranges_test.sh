@@ -42,6 +42,14 @@ settle
 
 read -r fx _ fw _ _ <<<"$(win_geom foot)"
 read -r ax _ aw _ _ <<<"$(win_geom layoutenter)"
+# Which pass moved it, when it moved: the plugin's clamp log (last twenty moves,
+# one line each, class and workspace included) is the only place that names the
+# writer -- the fit is the same function for a snap restore, a drag release, a rule
+# update and a frame change.
+clamp_log() {
+  grep -h "class=kitty" "$NEST_RUNTIME/omarchy-x-mode.clamp-log" 2>/dev/null | tail -2 | sed 's/^/           /' >&2 || true
+}
+
 kept="$(nest_ctl clients -j | python3 -c "
 import json, sys
 for c in json.load(sys.stdin):
@@ -52,4 +60,5 @@ for c in json.load(sys.stdin):
 assert_le "$fw" $((half + 40)) "switching to xmode gives each app a half (foot is $fw)"
 assert_le "$aw" $((half + 40)) "switching to xmode gives each app a half (the other app is $aw)"
 assert_ne "$fx" "$ax" "the two apps land on different sides"
-assert_eq "$kept" "$kept_before" "a window on another xmode workspace is not dealt again (got $kept)"
+assert_eq "$kept" "$kept_before" "a window on another xmode workspace is not dealt again (got $kept, was $kept_before)"
+[ "$kept" = "$kept_before" ] || clamp_log

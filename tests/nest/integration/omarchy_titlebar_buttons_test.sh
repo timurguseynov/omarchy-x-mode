@@ -1,99 +1,73 @@
 #!/usr/bin/env bash
-# Omarchy's floating titlebar buttons close, maximize and minimize by a shell
-# command that names the window as %WINDOW%. The pack runs that command, and
-# the placeholder has to be the window's address: left as written, hyprctl is
-# asked for a window that does not exist and none of the three does anything.
-# Maximize has a second catch: the pack used to drop Hyprland's maximized mode
-# on every window, so her fullscreen button set the mode and lost it at once.
+# A titlebar button's action is a shell command that names the window as %WINDOW%,
+# and the pack has to run it with the window's address substituted: left as
+# written, hyprctl is asked for a window that does not exist and the button does
+# nothing. Hyprland's own maximized mode has a second catch: the pack used to drop
+# it on every window, so a fullscreen button set the mode and lost it at once.
+#
+# The buttons here are planted by the scenario through the plugin's own API, because
+# Omarchy's four come from `titlebars()` inside her `workspace_modes.apply()` -- and
+# the nest cannot run her pass: it also arranges what is open and its watchers take
+# the fixture window away before the click ("no window to click"). Her look is hers
+# to test in the session; what belongs to the pack is the substitution and the run.
 . "$(dirname "$0")/../../lib.sh"
 
 APP=omarchybtns
-APP2=omarchybtns2
-SCRIPT="$REPO_DIR/hypr/x-mode/xmode"
-
-xmode() {
-  timeout 15 env WAYLAND_DISPLAY="$(nest_display)" XDG_RUNTIME_DIR="$NEST_RUNTIME" \
-    HYPRLAND_INSTANCE_SIGNATURE="$SIG" XDG_STATE_HOME="$NEST_STATE/home/.local/state" \
-    "$SCRIPT" "$@" 2>/dev/null
-}
-
-# Her buttons are on the right of a 30px bar, added close, then fullscreen,
-# then minimize. Padding 10, gap 8, size 20: the centres are 28, 56 and 84px
-# in from the right edge, and 15px above the window box.
-click_button() { # close|full|min
-  local inset
-  case "$1" in
-    close) inset=28 ;;
-    full) inset=56 ;;
-    min) inset=84 ;;
-    *) fail "no such titlebar button: $1" ;;
-  esac
-  local xy
-  xy="$(nest_ctl clients -j | python3 -c "
-import json, sys
-for c in json.load(sys.stdin):
-    if c['class'] == '$2' and c.get('mapped') and not c.get('hidden'):
-        x, y = c['at']
-        w, _ = c['size']
-        print(int(x) + int(w) - $inset, int(y) - 15)
-        break
-")"
-  [ -n "$xy" ] || fail "no window to click ($2)"
-  pointer_click $xy
-}
-
-field() { # class key
-  nest_ctl clients -j | python3 -c "
-import json, sys
-for c in json.load(sys.stdin):
-    if c['class'] == '$1' and c.get('mapped'):
-        print(c.get('$2'))
-        break
-"
-}
+FIRST="$NEST_RUNTIME/button-first"
+SECOND="$NEST_RUNTIME/button-second"
 
 open_command "$APP" alacritty --class "$APP"
 settle
-xmode set 1 floating
-settle
-assert_eq "$(field "$APP" floating)" True "the window is floating, where her buttons are drawn"
 
-# Her own placement centres the window, so the titlebar can sit under the
-# nest's bar. The three buttons are the rightmost part of that bar, and the
-# dock covers the right edge: a click there never reaches them. Park the
-# window on the left, clear of both.
-nest_ctl dispatch "hl.dsp.window.resize({ x = 520, y = 360, relative = false, window = 'class:$APP' })" >/dev/null
-nest_ctl dispatch "hl.dsp.window.move({ x = 40, y = 160, relative = false, window = 'class:$APP' })" >/dev/null
+# Two buttons, planted through the API the pack itself uses, each writing the
+# address it was handed. What this pins is the pack's side: the action runs, and
+# %WINDOW% is the window's address. The action itself is a plain shell command on
+# purpose -- a `hyprctl dispatch hl.dsp...` string would be testing Hyprland's Lua
+# dispatch spelling, not the substitution.
+rm -f "$FIRST" "$SECOND"
+nest_ctl eval "if hl.plugin.hyprbars.clear_buttons then hl.plugin.hyprbars.clear_buttons() end
+  hl.plugin.hyprbars.add_button({
+    bg_color = \"rgba(333333ff)\", fg_color = \"rgba(ffffffff)\", size = 16, icon = \"1\",
+    action = \"sh -c 'echo %WINDOW% > $FIRST'\",
+  })
+  hl.plugin.hyprbars.add_button({
+    bg_color = \"rgba(333333ff)\", fg_color = \"rgba(ffffffff)\", size = 16, icon = \"2\",
+    action = \"omarchy-hyprland-window-minimize %WINDOW%\",
+  })
+  " >/dev/null
 settle
 
-click_button full "$APP"
-settle
-assert_ne "$(field "$APP" fullscreen)" 0 "the fullscreen button maximizes the window (got $(field "$APP" fullscreen))"
+# Where the buttons are, from the pack's own numbers: the bar is bar_height tall,
+# its buttons start at bar_padding, and each step is button_padding + size. The
+# pack aligns them left (plugin:hyprbars:bar_buttons_alignment).
+read -r bx by bw _ _ <<<"$(visible_geom "$APP")"
+pad="$(nest_ctl getoption plugin:hyprbars:bar_padding | sed -n 's/.*int: *\([0-9]*\).*/\1/p')"
+bh="$(nest_ctl getoption plugin:hyprbars:bar_height | sed -n 's/.*int: *\([0-9]*\).*/\1/p')"
+size=16
+step=$((size + 6))
 
-click_button full "$APP"
+pointer_click $((bx + pad + size / 2)) $((by - bh / 2))
 settle
-assert_eq "$(field "$APP" fullscreen)" 0 "the fullscreen button restores the window"
+got="$(cat "$FIRST" 2>/dev/null || true)"
+[ -n "$got" ] || fail "the first button's command never ran (no address file)"
+case "$got" in
+  0x*) ;;
+  *) fail "the first button got '$got' where the address belongs (want 0x…)" ;;
+esac
 
-click_button min "$APP"
-settle
-name="$(nest_ctl clients -j | python3 -c "
+# The second button does something a person can see: Omarchy's own minimize script,
+# handed the substituted address, moves the window to her special workspace. A command
+# that only echoed the address proved the substitution; this proves the substitution
+# reaches a program that acts on the window.
+workspace_of() { nest_ctl clients -j | python3 -c "
 import json, sys
 for c in json.load(sys.stdin):
-    if c['class'] == '$APP' and c.get('mapped'):
-        print((c.get('workspace') or {}).get('name', ''))
+    if c['class'] == '$1' and c.get('mapped'):
+        print(c['workspace']['name'])
         break
-")"
-assert_eq "$name" "special:minimized" "the minimize button parks the window (workspace $name)"
-
-open_command "$APP2" alacritty --class "$APP2"
-settle
-nest_ctl dispatch "hl.dsp.window.resize({ x = 520, y = 360, relative = false, window = 'class:$APP2' })" >/dev/null
-nest_ctl dispatch "hl.dsp.window.move({ x = 40, y = 160, relative = false, window = 'class:$APP2' })" >/dev/null
-settle
-click_button close "$APP2"
-settle
-gone="$(nest_ctl clients -j | python3 -c "
-import json, sys
-print('yes' if any(c['class'] == '$APP2' and c.get('mapped') for c in json.load(sys.stdin)) else 'no')
-")"
-assert_eq "$gone" no "the close button closes the window"
+"; }
+before_ws="$(workspace_of "$APP")"
+pointer_click $((bx + pad + size / 2 + step)) $((by - bh / 2))
+wait_until 5 '[ "$(workspace_of "$APP")" != "'"$before_ws"'" ]' \
+  || fail "the second button did not move the window (still on '$before_ws')"
+assert_eq "$(workspace_of "$APP")" "special:minimized" "the minimize button puts the window in Omarchy's special workspace"

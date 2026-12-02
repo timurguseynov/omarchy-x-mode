@@ -306,6 +306,16 @@ function M.occupied_list(raw)
   return out
 end
 
+-- How a Lua-bound key looks in `hyprctl binds`. 0.56 printed `__lua`; 0.57 prints
+-- the callback itself (`function: 0x55…`), so a test for the old spelling read
+-- every Lua bind as a command -- the steal list then offered keys the pack binds
+-- itself, Cmd+Backspace among them, while the panel would have wrapped away the
+-- pack's own text chord and replayed Omarchy's window transparency instead.
+function M.is_lua_dispatcher(disp)
+  disp = tostring(disp or "")
+  return disp == "__lua" or disp:match("^function:") ~= nil or disp:match("^function%s") ~= nil
+end
+
 -- Occupied keys the panel can actually steal. A foreign __lua callback cannot
 -- be replayed after unbind, so those are dropped unless `lua_ok` names a key the
 -- pack wraps itself (Q, Tab), the bind is already our steal wrap, or
@@ -319,7 +329,7 @@ function M.stealable(raw, lua_ok, replay_ids)
   for _, e in ipairs(M.occupied_list(raw)) do
     local disp = e.dispatcher or ""
     local own = lua_ok[e.key] or lua_ok[e.key:upper()] or lua_ok[e.key:lower()]
-    if disp ~= "__lua" or own or e.wrapped or replay_ids[e.id] then
+    if not M.is_lua_dispatcher(disp) or own or e.wrapped or replay_ids[e.id] then
       out[#out + 1] = e
     end
   end
@@ -564,7 +574,7 @@ function M.replay_command(orig)
   if d == "exec" or d == "exec_cmd" then
     return orig.arg or ""
   end
-  if d ~= "" and d ~= "__lua" then
+  if d ~= "" and not M.is_lua_dispatcher(d) then
     return "hyprctl dispatch " .. d .. " " .. (orig.arg or "")
   end
   return nil

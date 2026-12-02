@@ -17,9 +17,7 @@ dock_settle
 assert_eq "$(dock_box | awk '{print $4}')" 72 "two running apps, no pins"
 
 # Pin kitty's icon, found by class: the column's order is the dock's.
-point="$(dock_icon_point kitty)" || fail "no dock point for kitty (column: '$(dock_order)')"
-read -r px py <<<"$point"
-pointer_click "$px" "$py" right
+dock_click_right kitty || fail "no dock right click for kitty (column: '$(dock_order)')"
 settle
 
 row="$(dock_menu_row_point "$MENU_CLASS" 4)" || fail "no menu row 4 for $MENU_CLASS (snapshot: '$(tr '\n' ';' <"$DOCK_RUNTIME/omarchy-x-mode.dock-menu" 2>/dev/null || true)')"

@@ -2,7 +2,8 @@
 
 #include "globals.hpp"
 
-#include <hyprland/src/desktop/view/Window.hpp>
+#include <hyprland/src/desktop/view/window/Window.hpp>
+#include "compat.hpp"
 
 // Which titlebar a window gets. The pack's tag and Omarchy's floating-workspace
 // tag are both gates: either one draws a bar, and a window that carries the

@@ -7,6 +7,8 @@
 #   tests/async.sh run suite bash tests/run.sh
 #   tests/async.sh run keys  bash tests/nest/run.sh key_pin digit_tabs
 #   tests/async.sh status keys
+#   tests/async.sh history        every run so far, and what "stable" is worth
+#   tests/async.sh gate 2         the last two runs were green (else nonzero)
 #
 # The nest runs get the sanctioned NEST_JOBS=5 NEST_WORKSPACE=5. Nothing here
 # changes how a run behaves; it only decides who waits for it.
@@ -17,7 +19,7 @@ SELF="$HERE/$(basename "$0")"
 LOG_DIR="${XDG_RUNTIME_DIR:-/tmp}"
 
 usage() {
-  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 # The machine the run is about to use, as one line. Five nests need memory and
@@ -121,6 +123,21 @@ case "${1:-}" in
       usage
       exit 2
     fi
+    # One run owns the test runtime. Two runs share tests/.nest/queue and the
+    # slot directories: they take each other's scenarios, both start nests in the
+    # same slot and the second one's nests fail to come up -- a run that reported
+    # NOT RUN for a third of the suite, which reads as "the code is broken".
+    # A live owner is a run in any stage, the funnel included, so the check is the
+    # process, not a label.
+    owner="$LOG_DIR/xmode-test.owner"
+    if [ -f "$owner" ]; then
+      owner_pid="$(cat "$owner" 2>/dev/null || true)"
+      if [ -n "$owner_pid" ] && kill -0 "$owner_pid" 2>/dev/null; then
+        printf 'a run is already going (pid %s, log %s): wait for its receipt\n' \
+          "$owner_pid" "$(cat "$LOG_DIR/xmode-test.owner.log" 2>/dev/null || echo '?')" >&2
+        exit 2
+      fi
+    fi
     log="$LOG_DIR/xmode-test-$label.log"
     : > "$log"
     # Read before the nests start: measured when the run ends, this would report
@@ -145,6 +162,10 @@ case "${1:-}" in
         exit "$rc"
       ' xmode-test "$log" "$@" > "$log" 2>&1 &
     echo "$!" > "$log.pid"
+    # The owner is the detached run itself, not this shell: `run` returns as soon as
+    # it has started the run, and a pid that is already gone guards nothing.
+    printf '%s\n' "$(cat "$log.pid")" > "$owner"
+    printf '%s\n' "$log" > "$LOG_DIR/xmode-test.owner.log"
     nohup setsid -w "$SELF" watch "$label" "$log" >/dev/null 2>&1 &
     printf 'started %s (pid %s) -> %s\n' "$label" "$(cat "$log.pid")" "$log"
     ;;
@@ -173,6 +194,19 @@ case "${1:-}" in
     # Publish only a whole receipt: a watcher must not wake on its prefix and
     # then again on the final counts. The sibling rename is atomic.
     mv -f "$log.status.tmp" "$log.status"
+    # The run is over: release the runtime for the next one. A stale owner would
+    # refuse every later run until a reboot.
+    rm -f "$LOG_DIR/xmode-test.owner" "$LOG_DIR/xmode-test.owner.log"
+    # One line per finished run, outside the nest state (which is wiped per run):
+    # the funnel re-runs a failed name and reports `ok`, and that disposition must
+    # not erase the fact that the first pass failed.
+    bash "$HERE/history.sh" record "$label" "$log" "$(cat "$log.exit" 2>/dev/null || echo unknown)" >/dev/null 2>&1 || true
+    ;;
+  history)
+    exec bash "$HERE/history.sh" report
+    ;;
+  gate)
+    exec bash "$HERE/history.sh" gate "${2:-2}"
     ;;
   status)
     label="${2:-}"

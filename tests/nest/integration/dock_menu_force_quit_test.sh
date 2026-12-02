@@ -17,9 +17,7 @@ open_window foot
 open_window kitty
 dock_settle
 
-point="$(dock_icon_point foot)" || fail "no dock point for foot (column: '$(dock_order)')"
-read -r px py <<<"$point"
-pointer_click "$px" "$py" right
+dock_click_right foot || fail "no dock right click for foot (column: '$(dock_order)')"
 settle
 
 row="$(dock_menu_row_point "$MENU_CLASS" 5)" || fail "no menu row 5 for $MENU_CLASS (snapshot: '$(tr '\n' ';' <"$DOCK_RUNTIME/omarchy-x-mode.dock-menu" 2>/dev/null || true)')"

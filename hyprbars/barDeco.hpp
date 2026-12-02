@@ -62,7 +62,8 @@ class CHyprBar : public IHyprWindowDecoration {
 
     virtual void                       onPositioningReply(const SDecorationPositioningReply& reply);
 
-    virtual void                       draw(PHLMONITOR, float const& a);
+    // 0.57 draws a decoration with the frame's context and presentation.
+    virtual void                       draw(Render::CRenderContext& ctx, PHLMONITOR, float const& a, const Render::SWindowRenderPresentation& presentation);
 
     virtual eDecorationType            getDecorationType();
 
@@ -129,7 +130,7 @@ class CHyprBar : public IHyprWindowDecoration {
     // swapWithLast and both move the *current* tab, so the dragged window is
     // made current first and then walked to the slot under the pointer.
     void                       updateTabDrag(const Vector2D& coords);
-    void                       renderTabs(CBox* barBox, const float scale, const float a);
+    void                       renderTabs(Render::CRenderContext& ctx, CBox* barBox, const float scale, const float a);
 
     bool      m_bLastCompactTabs = false;
     bool      m_bTabDragPending = false;
@@ -139,10 +140,11 @@ class CHyprBar : public IHyprWindowDecoration {
     Vector2D  m_tabDragStart;
     std::unordered_map<std::string, SP<Render::ITexture>> m_tabTexs;
 
-    void                       renderPass(PHLMONITOR, float const& a);
-    void                       renderBarTitle(const Vector2D& bufferSize, const float scale);
-    void renderBarButtons(CBox* barBox, const float scale, const float a);
-    void renderBarButtonsText(CBox* barBox, const float scale, const float a);
+    // 0.57 draws through the frame's render context: every GL call takes it.
+    void                       renderPass(Render::CRenderContext& ctx, PHLMONITOR, float const& a);
+    void                       renderBarTitle(Render::CRenderContext& ctx, const Vector2D& bufferSize, const float scale);
+    void renderBarButtons(Render::CRenderContext& ctx, CBox* barBox, const float scale, const float a);
+    void renderBarButtonsText(Render::CRenderContext& ctx, CBox* barBox, const float scale, const float a);
     void damageOnButtonHover();
 
     bool inputIsValid();

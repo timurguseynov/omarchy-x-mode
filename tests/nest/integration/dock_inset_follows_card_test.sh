@@ -13,7 +13,18 @@ dock_start
 read -r _ _ card _ <<<"$(dock_box)"
 gap="$(gaps_out)"
 want=$((card + gap / 2))
-assert_eq "$(dock_inset)" "$want" "the inset is the dock card plus half the gap"
+# The pack learns the card width by polling the dock's layer, so a layer that has
+# only just mapped is not yet a published inset: `dock_start` returns when the
+# layer exists, and under a loaded box the poll can still be a turn away. Wait for
+# the pack's own number, then assert it -- the wait is for the pack's turn to
+# happen, not a way to accept a wrong value.
+got=""
+for _ in $(seq 1 20); do
+  got="$(dock_inset)"
+  [ "$got" = "$want" ] && break
+  sleep 0.25
+done
+assert_eq "$got" "$want" "the inset is the dock card plus half the gap (card $card gap $gap)"
 
 # A wider card, same dock. The width is the only thing that changes, so the
 # inset has nothing else it could be following.
@@ -70,6 +81,6 @@ for _ in $(seq 1 20); do
   [ "$got" = "$want" ] && break
   sleep 0.25
 done
-assert_eq "$got" "$want" "the inset follows the wider card"
+assert_eq "$got" "$want" "the inset follows the wider card (card 80 gap $gap)"
 
 dock_stop

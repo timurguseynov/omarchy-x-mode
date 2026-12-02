@@ -53,11 +53,13 @@ bash "$HERE/funnel.sh" "$TMP/full.log" >"$TMP/out" 2>"$TMP/err"
 rc=$?
 set -e
 [ "$rc" -eq 1 ] || fail "a solo failure must stay red (exit $rc): $(cat "$TMP/out" "$TMP/err")"
-grep -q 'integration/a_test integration/b_test integration/c_test integration/d_test integration/e_test integration/f_test' "$FUNNEL_ARGS" \
-  || fail "the group stage did not re-run exactly the six failures: $(cat "$FUNNEL_ARGS")"
-grep -qx 'integration/e_test' "$FUNNEL_ARGS" || fail "e was not re-run alone"
-grep -qx 'integration/f_test' "$FUNNEL_ARGS" || fail "f was not re-run alone"
-[ "$(wc -l < "$FUNNEL_ARGS")" -eq 3 ] || fail "expected one group run and two solo runs: $(cat "$FUNNEL_ARGS")"
+# Every failed name gets one re-run, in a nest of its own: a line carrying more
+# than one name is the grouped pass this no longer does.
+grep -q ' ' "$FUNNEL_ARGS" && fail "a re-run carried more than one name: $(cat "$FUNNEL_ARGS")"
+for name in integration/a_test integration/b_test integration/c_test integration/d_test integration/e_test integration/f_test; do
+  grep -qx "$name" "$FUNNEL_ARGS" || fail "$name was not re-run alone: $(cat "$FUNNEL_ARGS")"
+done
+[ "$(grep -c . "$FUNNEL_ARGS")" -eq 6 ] || fail "expected one re-run per failed name: $(cat "$FUNNEL_ARGS")"
 grep -q '^  ok   integration/e_test$' "$TMP/out" || fail "a solo pass was not cleared"
 grep -q '^  FAIL integration/f_test$' "$TMP/out" || fail "the solo failure was dropped"
 grep -q '^== nest failed$' "$TMP/out" || fail "the funnel did not finish with a nest failure"

@@ -134,4 +134,5 @@ do
 end
 o.workspace_mode({ default = "xmode" })
 
+
 dofile(os.getenv("X_MODE_LUA") or ((os.getenv("HOME") or "") .. "/.config/hypr/x-mode/x-mode.lua"))

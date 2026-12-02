@@ -16,9 +16,7 @@ dock_settle
 
 assert_eq "$(cat "$(dock_pinned_file)" 2>/dev/null || echo absent)" absent "nothing is pinned yet"
 
-point="$(dock_icon_point foot)" || fail "no dock point for foot (column: '$(dock_order)')"
-read -r px py <<<"$point"
-pointer_click "$px" "$py" right
+dock_click_right foot || fail "no dock right click for foot (column: '$(dock_order)')"
 settle
 
 row="$(dock_menu_row_point "$MENU_CLASS" 4)" || fail "no menu row 4 for $MENU_CLASS (snapshot: '$(tr '\n' ';' <"$DOCK_RUNTIME/omarchy-x-mode.dock-menu" 2>/dev/null || true)')"
@@ -40,9 +38,7 @@ assert_eq "$(python3 -c "import json;print(','.join(json.load(open('$(dock_pinne
 assert_eq "$(dock_box | awk '{print $4}')" 40 "one pinned running app is a one-icon card"
 
 # The same row now reads Unpin. Clicking it clears the file again.
-point="$(dock_icon_point foot)" || fail "no dock point for foot (column: '$(dock_order)')"
-read -r px py <<<"$point"
-pointer_click "$px" "$py" right
+dock_click_right foot || fail "no dock right click for foot (column: '$(dock_order)')"
 settle
 row="$(dock_menu_row_point "$MENU_CLASS" 4)" || fail "no menu row 4 for $MENU_CLASS (snapshot: '$(tr '\n' ';' <"$DOCK_RUNTIME/omarchy-x-mode.dock-menu" 2>/dev/null || true)')"
 read -r rx ry <<<"$row"

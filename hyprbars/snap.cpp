@@ -7,7 +7,10 @@
 #include <hyprland/src/config/shared/complex/ComplexDataTypes.hpp>
 #include <hyprland/src/config/shared/workspace/WorkspaceRuleManager.hpp>
 #include <hyprland/src/config/shared/actions/ConfigActions.hpp>
-#include <hyprland/src/desktop/view/Window.hpp>
+#include <hyprland/src/desktop/view/window/Window.hpp>
+#include "compat.hpp"
+#include <hyprland/src/desktop/view/window/WindowGroupMembership.hpp>
+
 #include <hyprland/src/desktop/view/Group.hpp>
 #include <hyprland/src/layout/target/Target.hpp>
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
@@ -131,17 +134,57 @@ bool Snap::compactTabs(PHLWINDOW w) {
     return g_pGlobalState->config.compactTabs && g_pGlobalState->config.compactTabs->value();
 }
 
+// What the chrome height was computed from, published when it changes. A window
+// that lands too high (a browser whose tabs the pack draws itself, reported as
+// "snaps higher, as if the tabs were not counted") is a question of one number and
+// three inputs: the no_bar effect, whether a tabbar is reserved, and whether the
+// tabs are compact. Without this the answer is a guess about which of them changed.
+static void publishChrome(PHLWINDOW w, int h, bool nobar, bool tabs, bool compact) {
+    if (!w)
+        return;
+    static std::unordered_map<std::string, std::string> s_last;
+    const auto CLS  = w->metadata().appID();
+    const auto LINE = std::format("{} chromeH={} nobar={} tabs={} compact={} bar={} tab={}", CLS, h, nobar ? 1 : 0, tabs ? 1 : 0, compact ? 1 : 0,
+                                  sc<int>(g_pGlobalState->config.barHeight->value()), sc<int>(g_pGlobalState->config.tabHeight->value()));
+    if (!s_last.empty() && s_last.count(CLS) && s_last[CLS] == LINE)
+        return;
+    s_last[CLS] = LINE;
+    std::string text;
+    for (const auto& [k, v] : s_last)
+        text += v + "\n";
+    const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+    writeStateFile(std::format("{}/omarchy-x-mode.chrome-log", runtime && *runtime ? runtime : "/tmp"), text);
+}
+
+// "Does this window have no bar" is a question about the effect's *value*, not about
+// the effect being mentioned. Omarchy writes `hyprbars:no_bar = "csd"` for
+// Chromium-based browsers -- meaning "the client draws its own decorations", which
+// the pack overrides by drawing its own compact bar on top -- and a test for
+// presence read that as "no bar at all". The bar's own state (updateRules) has
+// always used truthy() on the value; the chrome height has to agree with it, or a
+// window gets its 28px reserved nowhere and snaps too high: one full session, Chrome
+// sat with its tab strip exactly at the work frame's top edge.
+static bool noBarSet(PHLWINDOW w) {
+    if (!windowHasEffect(w, g_pGlobalState->nobarRuleIdx))
+        return false;
+    return truthy(w->m_ruleApplicator->m_otherProps.props.at(g_pGlobalState->nobarRuleIdx)->effect);
+}
+
 int Snap::chromeH(PHLWINDOW w) {
-    if (windowHasEffect(w, g_pGlobalState->nobarRuleIdx))
+    const bool NOBAR = noBarSet(w);
+    if (NOBAR) {
+        publishChrome(w, 0, true, false, false);
         return 0;
+    }
     int h = titlebarHeight(w);
-    bool tabs = !w || (w->m_group && w->m_group->size() > 0);
+    bool tabs = !w || (w->grouping().group() && w->grouping().group()->size() > 0);
     if (!tabs)
         tabs = windowHasEffect(w, g_pGlobalState->alwaysTabbarRuleIdx);
     // Compact mode puts the tabs in the titlebar, so the second row is not
     // reserved. Snap, grouping and Lua all ask this number.
     if (tabs && !compactTabs(w))
         h += sc<int>(g_pGlobalState->config.tabHeight->value());
+    publishChrome(w, h, false, tabs, compactTabs(w));
     return h;
 }
 
@@ -505,8 +548,8 @@ void Snap::moveDrag(PHLWINDOW w, Vector2D pos) {
         return;
 
     const auto each = [&](auto fn) {
-        if (w->m_group) {
-            for (const auto& m : w->m_group->windows()) {
+        if (w->grouping().group()) {
+            for (const auto& m : w->grouping().group()->windows()) {
                 if (const auto win = m.lock())
                     fn(win);
             }
@@ -572,7 +615,7 @@ static bool anyFullscreen(PHLWINDOW w) {
 }
 
 void Snap::clampToWorkArea(PHLWINDOW w, bool force) {
-    if (!xModeEnabled() || !w || !w->m_isFloating || !w->m_isMapped || anyFullscreen(w))
+    if (!xModeEnabled() || !w || !w->isFloating() || !HB::mapped(w) || anyFullscreen(w))
         return;
     // The ordinary pass leaves a hidden window alone (a group tab, a swallow).
     // The forced pass is the unplug restore: Hyprland's floating algorithm can
@@ -587,8 +630,8 @@ void Snap::clampToWorkArea(PHLWINDOW w, bool force) {
     // A group shares one layout target. Hyprland translates that target once
     // per member, and fitting each member would page the same box again. The
     // current tab carries the chrome; its pass covers the group.
-    if (force && w->m_group) {
-        const auto cur = w->m_group->current();
+    if (force && w->grouping().group()) {
+        const auto cur = w->grouping().group()->current();
         if (cur && cur != w)
             return;
     }
@@ -735,6 +778,32 @@ void Snap::clampToWorkArea(PHLWINDOW w, bool force) {
     if (!moved && !resized)
         return;
 
+    // Who moved a window, and with which inputs. A mode change on one workspace
+    // was seen to re-fit a free-floating window on another, and no amount of
+    // reading the fit told us which pass did it: the fit is the same function for
+    // a snap restore, a drag release, a rule update and a frame change. One line
+    // per actual move, kept as the last twenty, says it: the class and workspace,
+    // the box it found and the box it wrote, and the frame, edge, chrome and
+    // branch that produced it. Written only on a move, so a still desktop costs
+    // no write; under a test that is the only trace of the writer.
+    {
+        static std::vector<std::string> s_clampLog;
+        const auto                      WSS = w->m_workspace;
+        const auto                      MONW = MON->m_id;
+        s_clampLog.push_back(std::format(
+            "clamp class={} ws={} mon={} from={},{},{}x{} to={},{},{}x{} frame={},{},{}x{} edge={} chrome={} minTop={} tooBig={} force={} gapOverride={}",
+            HB::appID(w), HB::workspaceId(WSS), MONW, sc<int>(got.x), sc<int>(got.y), sc<int>(got.w), sc<int>(got.h), sc<int>(box.x),
+            sc<int>(box.y), sc<int>(box.w), sc<int>(box.h), sc<int>(frame.x), sc<int>(frame.y), sc<int>(frame.w), sc<int>(frame.h), edge, chrome,
+            sc<int>(minTop), tooBig, force, s_gapOverride));
+        if (s_clampLog.size() > 20)
+            s_clampLog.erase(s_clampLog.begin());
+        std::string text;
+        for (const auto& L : s_clampLog)
+            text += L + "\n";
+        const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+        writeStateFile(std::format("{}/omarchy-x-mode.clamp-log", runtime && *runtime ? runtime : "/tmp"), text);
+    }
+
     // Direct, not Actions::move: that goes through moveTarget, which calls back
     // into updateWindow, and the bar calls this from there. Windows do not animate
     // (x-mode disables windowsMove), so warping the current value is invisible.
@@ -758,8 +827,8 @@ void Snap::clampToWorkArea(PHLWINDOW w, bool force) {
             win->updateToplevel();
         }
     };
-    if (w->m_group) {
-        for (const auto& m : w->m_group->windows())
+    if (w->grouping().group()) {
+        for (const auto& m : w->grouping().group()->windows())
             sync(m.lock());
     } else
         sync(w);

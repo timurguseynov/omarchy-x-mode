@@ -134,7 +134,12 @@ INSTALL_LOG="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-x-mode-install.log"
 # this session has been crashed. The pack's own config unloads a stock
 # `hyprbars.so` at startup, so "hyprbars listed" means the pack's in practice.
 hyprbars_loaded() {
-  hyprctl plugin list 2>/dev/null | grep -qi 'hyprbars'
+  # Any hyprbars at all: this answers "is the .so we are about to replace mapped",
+  # and both names map to one. The pack's own "did my plugin load" check is a
+  # different question and matches "x-mode-hyprbars" exactly -- Omarchy ships a
+  # fork under the bare name, and a substring test made the pack believe its own
+  # was loaded while hers was.
+  hyprctl plugin list 2>/dev/null | grep -qiE 'hyprbars'
 }
 
 # plugin list prints the name and never the path, and Omarchy's titlebars.so
@@ -553,7 +558,20 @@ print(json.dumps(out))
   fi
   install -m644 "$HERE/hyprbars/hyprbars.so" "$HYPRBARS_SO" \
     || warn "could not copy the plugin to $HYPRBARS_SO"
-  hyprctl plugin load "$HYPRBARS_SO" >/dev/null 2>&1 || warn "could not load hyprbars now (it will load on next login)"
+  # Said out loud, not swallowed. `hyprctl plugin load` prints the reason a plugin
+  # was refused (a version mismatch names both sides) and still exits 0, so
+  # `>/dev/null 2>&1 || warn` reported nothing: the install looked clean, the
+  # session came up with no titlebars, and `hyprctl plugin list` said "no plugins
+  # loaded" with no clue why. An install that cannot load the plugin now is a
+  # warning the user must see, with the plugin's own words.
+  load_out="$(hyprctl plugin load "$HYPRBARS_SO" 2>&1 || true)"
+  case "$load_out" in
+    *"Plugin loaded"* | *"plugin loaded"*) ;;
+    *)
+      warn "the plugin did not load: ${load_out:-no output}"
+      warn "it will not load on login either until that is fixed; run the same load by hand to see it again"
+      ;;
+  esac
   # No arrange marker here. This reload is the plugin's (on a fresh install the
   # pack's config is not wired in yet, on a reinstall it is still the previous
   # one), and a marker left for it is an arrange with the old geometry -- or a

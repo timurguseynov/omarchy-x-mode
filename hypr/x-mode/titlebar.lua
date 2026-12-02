@@ -42,6 +42,15 @@ function M.install(hl, opts)
       plugin = {
         hyprbars = {
           enabled = true,
+          -- Omarchy's titlebar tag ("omarchy-titlebar", her TITLEBAR_TAG -- not the
+          -- workspace rule's "omarchy-floating-workspace"), set here because nothing
+          -- else can be relied on to set it. Her `titlebars()` writes it, but that
+          -- runs only from `workspace_modes.apply()` in `workspace-layouts.lua`: at a
+          -- parse where `hl.plugin.hyprbars` does not exist yet (the plugin loads from
+          -- exec-on-start, after the parse) it returns early, and the bar's gate then
+          -- sees neither tag -- draw() logged "skip disabled" and her floating
+          -- workspaces had no titlebar.
+          workspace_tag = "omarchy-titlebar",
           bar_height = opts.bar_height,
           on_double_click = "",
           bar_color = opts.bar_bg,

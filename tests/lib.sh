@@ -353,6 +353,9 @@ nest_start() {
   # behind, and the next run would inherit it.
   rm -rf "$NEST_STATE/state" "$NEST_STATE/home"
   mkdir -p "$NEST_STATE/state" "$NEST_STATE/home" "$(dirname "$NEST_SETTINGS")"
+  # Per run: a line from the previous one answered `wait` with 127, which reads
+  # exactly like a fixture that died with an error.
+  rm -f "$NEST_STATE/fixtures" 2>/dev/null || true
   # The fixture registry and the dock's click log are per run and per scenario: a
   # line from the previous run answered `wait` with 127, which reads exactly like a
   # fixture that died with an error, and old clicks in the log made the last eight
@@ -405,7 +408,6 @@ nest_start() {
   # on the first pass. Load the plugin and reload once; the second parse is clean.
   nest_ctl plugin load "$PLUGIN_SO" >/dev/null
   nest_ctl reload >/dev/null
-
   nest_place_window "$pid"
 
   if [ "$NEST_BAR" = 1 ]; then
@@ -764,6 +766,7 @@ nest_clean() {
   if [ -f "$NEST_DIRTY" ] && grep -q '^reload$' "$NEST_DIRTY"; then
     nest_hyprctl reload >/dev/null 2>&1 || true
     sleep 0.4
+
   elif [ -f "$NEST_DIRTY" ]; then
     local rule
     while read -r rule; do
@@ -1224,6 +1227,16 @@ snap() { # CLASS KIND
   sleep 0.3
 }
 
+# Omarchy tags every window "omarchy-titlebar" with a rule created in her
+# `titlebars()` (workspace-modes.lua), and the pack draws its bar for that tag or
+# for its own. The nest does not run her apply() -- it also re-arranges windows, and
+# doing that for every scenario moved the pack's windows under it -- so a scenario
+# about her floating look plants the same rule instead of her whole pass.
+omarchy_titlebar_rule() {
+  nest_ctl eval 'hl.window_rule({ match = { class = ".*" }, tag = "+omarchy-titlebar" })' >/dev/null 2>&1 || true
+  sleep 0.2
+}
+
 bar_top() { nest_query reserved_top; }
 
 # --- dock ---------------------------------------------------------------------
@@ -1252,6 +1265,15 @@ dock_start() {
   ln -s /usr/share/omarchy/shell/Ui "$DOCK_CFG/Ui"
   mkdir -p "$DOCK_RUNTIME"
   echo on > "$DOCK_RUNTIME/omarchy-x-mode.state"
+  # Everything the dock publishes belongs to one instance of it. Nothing here was
+  # cleared, so a slot whose dock failed to come up still answered with the
+  # previous scenario's column (`dock column: foot`, which reads as a working dock)
+  # and a menu snapshot that said `ready 1` -- the scenario then clicked rows of a
+  # menu that did not exist. A dead dock must not impersonate a live one.
+  rm -f "$DOCK_RUNTIME/omarchy-x-mode.dock-order" \
+    "$DOCK_RUNTIME/omarchy-x-mode.dock-focus" \
+    "$DOCK_RUNTIME/omarchy-x-mode.dock-menu" \
+    "$DOCK_RUNTIME/omarchy-x-mode.dock-clicks"
   cat > "$DOCK_CFG/shell.qml" <<QML
 import Quickshell
 import "file:$REPO_DIR/quickshell/x-mode" as X
@@ -1481,11 +1503,24 @@ PY
 # test. Reads what the dock published, not what Hyprland says: the question is
 # what the click handler will compare against.
 dock_wait_focus() { # CLASS
-  local want="$1" i got
+  # Two identical reads, not the first match: the dock rewrites this file on every
+  # client snapshot, and right after a window maps it can publish `active=` (the
+  # list without a focused window) between two publishes that say the class. A
+  # scenario that took the first match clicked while the dock's own idea of the
+  # active app was empty, so its "already looking at this group" branch was
+  # skipped and the click switched the group's tab -- `activate foot ... active=`
+  # in the click log, with the file saying foot when it was read.
+  local want="$1" i got prev="" stable=0
   for i in $(seq 1 $((40 * NEST_SLOW))); do
     got="$(tr -d '\n' <"$DOCK_RUNTIME/omarchy-x-mode.dock-focus" 2>/dev/null)"
-    [ "$got" = "$want" ] && return 0
-    sleep 0.1
+    if [ "$got" = "$want" ]; then
+      stable=$((stable + 1))
+      [ "$stable" -ge 2 ] && return 0
+    else
+      stable=0
+    fi
+    prev="$got"
+    sleep 0.2
   done
   echo "dock_wait_focus: the dock still calls '$got' focused, not '$want'" >&2
   return 1
@@ -1562,6 +1597,28 @@ dock_pin() {
 # `action pin` only when the model happened to be right. The rows come from the dock
 # now, and a wait on `ready 1` for this class makes "open" and "still laying out"
 # different states.
+# A right click on the dock icon of CLASS, with the point re-checked against the
+# layer right before it goes out. The card rebuilds when the dock's client list
+# changes, so a point confirmed a moment ago can sit outside the layer by the time
+# the click is sent -- and the dock then logs *nothing*: no press, no openMenu, and
+# no menu snapshot, which reads as "the menu did not open" with nothing to look at.
+dock_click_right() { # CLASS
+  local cls="$1" i point px py bx by bw bh
+  for i in $(seq 1 $((20 * NEST_SLOW))); do
+    point="$(dock_icon_point "$cls" 2>/dev/null)" || { sleep 0.1; continue; }
+    read -r px py <<<"$point"
+    bx=""; by=""; bw=""; bh=""
+    read -r bx by bw bh <<<"$(dock_box 2>/dev/null || true)"
+    if [ -n "${bh:-}" ] && [ "$px" -ge "$bx" ] && [ "$px" -lt $((bx + bw)) ] && [ "$py" -ge "$by" ] && [ "$py" -lt $((by + bh)) ]; then
+      pointer_click "$px" "$py" right
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "dock_click_right: no point inside the dock layer for '$cls' (column: '$(dock_order)')" >&2
+  return 1
+}
+
 # Wait until the dock dispatched ACTION for CLASS, read from its own click log.
 # The assertion that follows a row click says what the row was *meant* to do; this
 # says what the dock actually did with it, which is the difference between "the
@@ -1579,8 +1636,16 @@ dock_wait_action() { # CLASS ACTION
 }
 
 dock_menu_row_point() { # CLASS ROW
-  local want_cls="$1" want_row="$2" out i
+  local want_cls="$1" want_row="$2" out i last_out=""
   for i in $(seq 1 $((60 * NEST_SLOW))); do
+    # The snapshot is the dock's *layout*; the layer surface is the compositor's.
+    # A click in between the two goes to whatever is under the menu and leaves
+    # `openMenu` in the dock's log with no row press, which reads as "the row did
+    # nothing" -- the shape of the one dock-menu failure left in a full run.
+    if [ -z "$(dock_layer_box x-mode-dock-menu 2>/dev/null || true)" ]; then
+      sleep 0.1
+      continue
+    fi
     if out="$(python3 - "$DOCK_RUNTIME/omarchy-x-mode.dock-menu" "$want_cls" "$want_row" 2>/dev/null <<'PY'
 import sys
 path, want_cls, want_row = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -1588,25 +1653,43 @@ try:
     lines = [l.split() for l in open(path)]
 except OSError:
     raise SystemExit(1)
-cur, ready, rows = None, False, {}
+try:
+    baseline = int(open(path + "-baseline").read().strip() or "0")
+except (OSError, ValueError):
+    baseline = 0
+cur, ready, rows, instance = None, False, {}, 0
 for f in lines:
     if not f:
         continue
-    if f[0] == "class":
+    if f[0] == "instance":
+        instance = int(f[1])
+    elif f[0] == "class":
         cur = f[1]
     elif f[0] == "ready":
         ready = f[1] == "1"
     elif f[0] == "row" and cur == want_cls and len(f) >= 7:
         rows[int(f[1])] = (int(f[3]), int(f[4]), int(f[5]), int(f[6]))
-if not ready or want_row not in rows:
+if not ready or want_row not in rows or instance <= baseline:
     raise SystemExit(1)
 x, y, w, h = rows[want_row]
 print(x + w // 2, y + h // 2)
 PY
 )"; then
-      printf '%s\n' "$out"
-      return 0
+      # Two identical reads: the card is clamped and its rows are laid out over a
+      # couple of frames after `ready`, so the first snapshot that has the row can
+      # name a rectangle the card has already moved away from. A click there lands
+      # on the overlay, which closes the menu -- the dock's log then shows
+      # `openMenu` and the snapshot returns to `closed`, with no row press anywhere
+      # (reproduced alone, so not the load).
+      if [ "$out" = "${last_out}" ]; then
+        printf '%s\n' "$out"
+        return 0
+      fi
+      last_out="$out"
+      sleep 0.1
+      continue
     fi
+    last_out=""
     sleep 0.1
   done
   echo "dock_menu_row_point: no row $want_row for '$want_cls' in the menu snapshot ('$(tr '\n' '; ' <"$DOCK_RUNTIME/omarchy-x-mode.dock-menu" 2>/dev/null || true)')" >&2
@@ -1632,7 +1715,17 @@ pointer() {
 }
 
 pointer_move() { pointer move "$1" "$2"; }
-pointer_click() { pointer click "$1" "$2" "${3:-left}"; }
+pointer_click() { # X Y [BUTTON]
+  # A right click is what opens the menu, so it also records which opening the
+  # next snapshot has to be newer than: the reader otherwise cannot tell the menu
+  # it just asked for from one that was already there.
+  if [ "${3:-left}" = "right" ]; then
+    local base
+    base="$(awk '/^instance / { print $2 }' "$DOCK_RUNTIME/omarchy-x-mode.dock-menu" 2>/dev/null || true)"
+    printf '%s\n' "${base:-0}" >"$DOCK_RUNTIME/omarchy-x-mode.dock-menu-baseline"
+  fi
+  pointer click "$1" "$2" "${3:-left}"
+}
 pointer_drag() { pointer drag "$1" "$2" "$3" "$4" "${5:-left}"; }
 pointer_press() { pointer button "${1:-left}" press; }
 pointer_release() { pointer button "${1:-left}" release; }

@@ -357,6 +357,25 @@ Item {
   function openMenu(app, screenY) {
     root.flushClients()
     app = root.freshApp(app)
+    // One gesture asks twice: the icon opens the menu from onReleased and again
+    // from onClicked, two milliseconds apart in the dock's own click log. The
+    // second request used to restart the deferred open, which closed and
+    // re-created the menu layer in the middle of the click that was already
+    // aimed at a row -- the row's press then landed on a layer that no longer
+    // existed, and the log showed `openMenu` twice with no `rowpress` between.
+    // A pending open for the same menu only gets its anchor moved.
+    // ...and a request for the menu that is *already open* is the same thing one
+    // step later: restarting the defer re-created the layer under the click that
+    // was already aimed at a row (the log showed two `openMenu` lines, then a
+    // closed snapshot and no row press at all).
+    const SAME = app && String(app.cls)
+    if (SAME && ((menuOpenDefer.running && menuOpenDefer.app && String(menuOpenDefer.app.cls) === SAME)
+                 || (root.menuOpen && root.menuApp && String(root.menuApp.cls) === SAME))) {
+      root.noteClick("openMenu repeat " + app.cls)
+      menuOpenDefer.screenY = screenY
+      root.menuY = screenY
+      return
+    }
     root.noteClick("openMenu " + (app ? app.cls : "null"))
     // The overlay is a new layer. Creating it inside the click handler waits
     // on a frame callback before the handler returns, and the nest then cannot
@@ -941,6 +960,7 @@ Item {
           visible: root.xModeOn && root.dockOn
             && (root.workspaceMode === "" || root.workspaceMode === "xmode")
           anchors {
+
             top: true
             right: true
           }
@@ -1182,7 +1202,16 @@ Item {
           cardWidth: root.cardWidth
           dockGap: root.dockGap
           dockRadius: root.dockRadius
-          onPick: function(id) { root.runMenuAction(id) }
+          onPick: function(id) {
+            root.noteClick("pick " + id + " " + (root.menuApp ? String(root.menuApp.cls || "") : "null"))
+            root.runMenuAction(id)
+          }
+          onOverlayPressed: function(x, y) {
+            root.noteClick("overlaypress " + Math.round(x) + "," + Math.round(y))
+          }
+          onRowPressed: function(row, id) {
+            root.noteClick("rowpress " + row + " " + id + " " + (root.menuApp ? String(root.menuApp.cls || "") : "null"))
+          }
           onClose: function() { root.closeMenu() }
         }
       }

@@ -21,18 +21,22 @@ except Exception:
 print('yes' if any(str(e.get('id')) == '$1' for e in data) else 'no')"
 }
 
-# Her K, the way her file writes it: the action behind it is a command, but bound
-# through a Lua function the bind table only says __lua.
-nest_ctl eval 'hl.bind("SUPER + K", function() end, { description = "Keybindings" })' >/dev/null
+# One of her own keys, the way her file writes it: the action behind it is a
+# command, but bound through a Lua function the bind table only names the callback.
+# Cmd+Shift+Space is "Toggle top bar" (omarchy-toggle-bar) in her
+# default/hypr/bindings/utilities.lua. Cmd+K used to be the example and no longer
+# works: in 4.6 her Cmd+K opens a menu from her own Lua state (`{ menu = … }`), so
+# there is no command for the pack to replay and the key is rightly not offered.
+nest_ctl eval 'hl.bind("SUPER + SHIFT + SPACE", function() end, { description = "Toggle top bar" })' >/dev/null
 
 printf '%s\n' '{"options":{},"apps":{}}' > "$SETTINGS"
 refresh_apps
-# K is the one that guarantees the list was written after the bind above: the pack's
+# This key is what guarantees the list was written after the bind above: the pack's
 # own keys are in it from the config load, so waiting for one of those would read a
 # list written before the bind landed.
-wait_until 5 '[ "$(listed K)" = yes ]' || fail "the occupied list never listed K"
+wait_until 5 '[ "$(listed SHIFT+SPACE)" = yes ]' || fail "the occupied list never listed SHIFT+SPACE"
 
 assert_eq "$(listed W)" yes "the pack's own close key is offered"
-assert_eq "$(listed K)" yes "Omarchy's own bind is, through the command read out of her file"
+assert_eq "$(listed SHIFT+SPACE)" yes "Omarchy's own bind is, through the command read out of her file"
 assert_eq "$(listed BACKSPACE)" no "a key the pack binds itself is not: transparency is not what it does here"
 assert_eq "$(listed DELETE)" no "nor are the other text chords"

@@ -299,7 +299,7 @@ abort() {
   # A worker killed before its own trap ran leaves its files behind, and the
   # nest is what a person is looking at when the run stops, so it is killed
   # from here too.
-  for s in $(seq 0 $((JOBS - 1))); do
+  for s in $(seq "${NEST_SLOT_BASE:-0}" $(( ${NEST_SLOT_BASE:-0} + JOBS - 1 ))); do
     NEST_SLOT="$s"
     nest_paths
     for f in "$NEST_STATE/pid" "$NEST_STATE/dock.pid" "$NEST_STATE/bar.pid" "$NEST_STATE/ipc.pid"; do
@@ -317,7 +317,12 @@ queue_fill
 # Reported scenarios, by name, for the end-of-run diff (see report()).
 : > "$NEST_ROOT/reported"
 
-for s in $(seq 0 $((JOBS - 1))); do
+# Slots are numbered from here. The funnel runs several scenarios at once, each in
+# a runner of its own, and a runner's slots would otherwise all start at 0 and share
+# /tmp/xmn-0 -- two nests in one runtime directory. NEST_SLOT_BASE lets each of them
+# own a range.
+SLOT_BASE="${NEST_SLOT_BASE:-0}"
+for s in $(seq "$SLOT_BASE" $((SLOT_BASE + JOBS - 1))); do
   # A second apart. Mapping several nests in the same instant makes the
   # host configure one of them as 0x0, and that nest's output never comes up.
   [ "$s" -gt 0 ] && sleep 1

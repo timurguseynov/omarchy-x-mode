@@ -31,6 +31,14 @@ Item {
 
   signal pick(string id)
   signal close()
+  // A row's press, reported before anything decides what it means. A click that
+  // reaches the icon and never reaches the row it aimed at looks exactly like a
+  // click that was lost on the icon: the menu opens, the dock's log shows
+  // `openMenu`, and nothing else. This is the missing half of that pair.
+  signal rowPressed(int row, string id)
+  // A press that reaches the menu layer but not a row. Without it "the row did
+  // nothing" cannot be told apart from "the click never reached this layer".
+  signal overlayPressed(real x, real y)
 
   // What the card is showing, in global coordinates, for the runs where a click
   // lands on a neighbour.
@@ -44,11 +52,27 @@ Item {
   // reader waits for `ready 1` for the class it opened.
   readonly property string snapshotPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/omarchy-x-mode.dock-menu"
 
+  // Which opening a snapshot describes. A snapshot's class plus `ready 1` used to
+  // be enough for a reader to accept it, so one left by the previous opening (or by
+  // a dock that died with its menu open) answered for the new one and a click went
+  // to the rectangle of a menu that had already been replaced. The reader takes a
+  // baseline before the click and only accepts a snapshot with a newer instance.
+  property int instance: 0
+
   function writeSnapshot(lines) {
     menuSnapshot.setText(lines.length > 0 ? lines.join("\n") + "\n" : "closed\n")
   }
 
-  onOpenChanged: if (!root.open) writeSnapshot([])
+  // From the start: a snapshot that merely exists must not be read as an open
+  // menu. onOpenChanged does not fire on the initial value, so a stale `ready 1`
+  // from an earlier instance stayed on disk and a test believed it.
+  Component.onCompleted: if (!root.open) writeSnapshot([])
+  onOpenChanged: {
+    if (root.open)
+      root.instance++
+    else
+      writeSnapshot([])
+  }
   onClsChanged: if (!root.open) writeSnapshot([])
 
   FileView {
@@ -97,15 +121,21 @@ Item {
         function publishRows() {
           if (!root.open || menuRows.count <= 0 || menuCol.implicitHeight <= 0)
             return
-          var lines = ["class " + (root.cls || "")]
+          var lines = ["class " + (root.cls || ""), "instance " + root.instance]
           for (var r = 0; r < menuRows.count; r++) {
             var row = menuRows.itemAt(r)
             var action = root.actions[r]
             if (!row || !action)
               return
+            // The scene position of the row itself, not a sum of its parents': the
+            // click arrives in the surface's own coordinates (that is what the
+            // overlay's `overlaypress` prints), and a hand-added
+            // screen + card + column + row put a row's rectangle where the row is not
+            // -- the click then landed on the overlay's background, which closes the
+            // menu, with the row's centre "inside" the rectangle we published.
+            var p = row.mapToItem(null, 0, 0)
             lines.push("row " + r + " " + action.id + " "
-              + Math.round(root.screen.x + menuCard.x + menuCol.x + row.x) + " "
-              + Math.round(root.screen.y + menuCard.y + menuCol.y + row.y) + " "
+              + Math.round(p.x) + " " + Math.round(p.y) + " "
               + Math.round(row.width) + " " + Math.round(row.height))
           }
           lines.push("ready 1")
@@ -114,8 +144,23 @@ Item {
 
         Component.onCompleted: publishRows()
 
+        // The card is clamped and its rows are laid out over a few frames, and a
+        // publish that lands before the clamp leaves a snapshot naming the card's
+        // pre-clamp position (about 22px off, which is enough for a click to land
+        // on the overlay and close the menu). The layout signals cover most of it;
+        // this keeps publishing while the menu is open, so a stale one cannot
+        // outlive it by more than a tenth of a second -- under load the first
+        // publish can land before the clamp and never be corrected.
+        Timer {
+          interval: 100
+          running: root.open
+          repeat: true
+          onTriggered: publishRows()
+        }
+
         MouseArea {
           anchors.fill: parent
+          onPressed: function(mouse) { root.overlayPressed(mouse.x, mouse.y) }
           onClicked: root.close()
         }
 
@@ -199,6 +244,7 @@ Item {
                   anchors.fill: parent
                   hoverEnabled: true
                   enabled: modelData.enabled && modelData.id !== "sep" && modelData.id !== "sep2"
+                  onPressed: root.rowPressed(index, modelData.id)
                   onClicked: root.pick(modelData.id)
                 }
               }

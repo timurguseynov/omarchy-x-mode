@@ -202,6 +202,28 @@ check("id.shift", supermap.key_id("TAB", true), "SHIFT+TAB")
 check("canon.q", supermap.canonical_id("q"), "Q")
 check("canon.shift-tab", supermap.canonical_id("shift+tab"), "SHIFT+TAB")
 check("canon.bad", supermap.canonical_id("mouse:272"), nil)
+-- 0.57 prints a Lua-bound key as the callback itself, not as `__lua`. Missing that
+-- made every Lua bind look like a command, so stealable() offered keys the pack
+-- binds itself -- Cmd+Backspace (the pack's text chord) among them, with Omarchy's
+-- window transparency as the "command" to replay.
+check("lua.spelling.old", supermap.is_lua_dispatcher("__lua"), true)
+check("lua.spelling.new", supermap.is_lua_dispatcher("function: 0x55d0c0ffee"), true)
+check("lua.spelling.exec", supermap.is_lua_dispatcher("exec"), false)
+check("lua.spelling.empty", supermap.is_lua_dispatcher(""), false)
+
+local occ_057 = [[
+bind
+	modmask: 64
+	submap: 
+	key: BACKSPACE
+	keycode: 0
+	catchall: false
+	description: Delete to start of line
+	dispatcher: function: 0x55d0c0ffee
+	arg: 3
+]]
+check("stealable.057.drop", #supermap.stealable(occ_057, {}, {}), 0)
+check("stealable.057.own", #supermap.stealable(occ_057, { BACKSPACE = true }, {}), 1)
 
 local occ_raw = [[
 bind

@@ -13,9 +13,7 @@ open_window foot
 open_window kitty
 dock_settle
 
-point="$(dock_icon_point foot)" || fail "no dock point for foot (column: '$(dock_order)')"
-read -r px py <<<"$point"
-pointer_click "$px" "$py" right
+dock_click_right foot || fail "no dock right click for foot (column: '$(dock_order)')"
 settle
 
 # Rows: New, separator, the window, separator, Pin, Force Quit, Quit. Quit is

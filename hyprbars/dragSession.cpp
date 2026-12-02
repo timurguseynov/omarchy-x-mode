@@ -5,13 +5,18 @@
 UP<CDragSession> g_pDragSession;
 
 #include <hyprland/src/config/ConfigValue.hpp>
-#include <hyprland/src/desktop/view/Window.hpp>
+#include <hyprland/src/desktop/view/window/Window.hpp>
+#include "compat.hpp"
+#include <hyprland/src/desktop/view/window/WindowGroupMembership.hpp>
+
 #include <hyprland/src/desktop/view/Group.hpp>
 #include <hyprland/src/devices/IPointer.hpp>
 #include <hyprland/src/layout/LayoutManager.hpp>
 #include <hyprland/src/layout/supplementary/DragController.hpp>
 #include <hyprland/src/layout/target/Target.hpp>
-#include <hyprland/src/managers/EventManager.hpp>
+// 0.57 posts IPC events through the socket-2 interface; the event
+// manager that used to carry them is gone.
+#include <hyprland/src/ipc/s2/S2.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/output/Monitor.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
@@ -43,7 +48,7 @@ void CDragSession::stealCompositorMove() {
     if (!target)
         return;
     const auto w = target->window();
-    if (!w || !w->m_isFloating || !packTitlebarWindow(w))
+    if (!w || !w->isFloating() || !packTitlebarWindow(w))
         return;
     // Chromium (and others) start a compositor move from their own tab strip.
     // Abort that drag and run ours so edge-snap still works.
@@ -57,7 +62,7 @@ bool CDragSession::owns(PHLWINDOW w) const {
         return false;
     if (w == ours)
         return true;
-    if (w->m_group && ours->m_group && w->m_group == ours->m_group)
+    if (w->grouping().group() && ours->grouping().group() && w->grouping().group() == ours->grouping().group())
         return true;
     return false;
 }
@@ -186,7 +191,5 @@ void CDragSession::setPreview(const std::string& line) {
     const char* runtime = std::getenv("XDG_RUNTIME_DIR");
     const auto path = std::format("{}/omarchy-snap-preview.cmd", runtime && *runtime ? runtime : "/tmp");
     writeStateFile(path, line + "\n");
-
-    if (g_pEventManager)
-        g_pEventManager->postEvent(SHyprIPCEvent{.event = "xmodesnap", .data = line});
+        IPC::Socket2::sock()->postEvent({.event = "xmodesnap", .data = line});
 }

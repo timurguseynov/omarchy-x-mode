@@ -3,12 +3,13 @@
 #
 #   bash tests/funnel.sh /run/user/1000/xmode-test-suite.log
 #
-# The suite itself still runs every scenario once. This reads that log and:
-#   1. re-runs every FAIL name together;
-#   2. leaves a name that passes there alone;
-#   3. re-runs each name that fails again, by itself, once.
-# A single failed name is run once, not twice. The receipt printed here is only
-# the final disposition, so a failure that later passed is not counted twice.
+# The suite itself still runs every scenario once. This reads that log and re-runs
+# every FAIL name **once, in a nest of its own**, five at a time. Isolation is the
+# point of the stage -- a name that failed in the full run because of a neighbour
+# passes alone, a name that failed on its own fails again -- so there is no grouped
+# pass in front of it: that was a second re-run of the same names for a signal the
+# isolated pass already gives. The receipt printed here is only the final
+# disposition, so a failure that later passed is not counted twice.
 # The original log is not rewritten. Stage output is kept beside this run.
 # A source that failed without a scenario FAIL line is left red: nothing is
 # re-run and it is not reported as nest ok. NOT RUN is re-run, but only an ok
@@ -103,29 +104,34 @@ raise SystemExit(1)
 PY
 }
 declare -A left
-if [ "${#names[@]}" -eq 1 ]; then
-  printf 'funnel solo: %s\n' "${names[0]}"
-  out="$stage/solo-${names[0]//\//_}"
-  run_names "$out" "${names[0]}" || true
-  passed "${names[0]}" "$out" || left["${names[0]}"]=1
-else
-  printf 'funnel group: %s\n' "${#names[@]}"
-  run_names "$stage/group" "${names[@]}" || true
-  for name in "${names[@]}"; do
-    passed "$name" "$stage/group" || left["$name"]=1
-  done
-  for name in "${names[@]}"; do
-    [ -n "${left[$name]:-}" ] || continue
+
+# One pass, five at a time, each scenario in a runner of its own with its own slot
+# range (`NEST_SLOT_BASE`): without that, five runners would all start their slots
+# at 0 and share /tmp/xmn-0.
+todo=("${names[@]}")
+while [ "${#todo[@]}" -gt 0 ]; do
+  chunk=("${todo[@]:0:5}")
+  todo=("${todo[@]:5}")
+  pids=()
+  for i in "${!chunk[@]}"; do
+    name="${chunk[$i]}"
     printf 'funnel solo: %s\n' "$name"
     out="$stage/solo-${name//\//_}"
-    run_names "$out" "$name" || true
+    NEST_SLOT_BASE=$((i * 5)) run_names "$out" "$name" >/dev/null 2>&1 &
+    pids+=($!)
+  done
+  for pid in "${pids[@]}"; do
+    wait "$pid" || true
+  done
+  for name in "${chunk[@]}"; do
+    out="$stage/solo-${name//\//_}"
     if passed "$name" "$out"; then
       unset "left[$name]"
     else
       left["$name"]=1
     fi
   done
-fi
+done
 
 red=0
 for name in "${names[@]}"; do

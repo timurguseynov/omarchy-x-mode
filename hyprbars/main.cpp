@@ -4,7 +4,10 @@
 
 #include <any>
 #include <hyprland/src/Compositor.hpp>
-#include <hyprland/src/desktop/view/Window.hpp>
+#include <hyprland/src/desktop/view/window/Window.hpp>
+#include "compat.hpp"
+#include <hyprland/src/desktop/view/window/WindowGroupMembership.hpp>
+
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/config/ConfigManager.hpp>
 #include <hyprland/src/config/shared/parserUtils/ParserUtils.hpp>
@@ -32,7 +35,9 @@
 #include <hyprland/src/config/lua/objects/LuaWindow.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/managers/XWaylandManager.hpp>
-#include <hyprland/src/managers/EventManager.hpp>
+// 0.57 posts IPC events through the socket-2 interface; the event
+// manager that used to carry them is gone.
+#include <hyprland/src/ipc/s2/S2.hpp>
 
 extern "C" {
 #include <lua.h>
@@ -45,11 +50,20 @@ APICALL EXPORT std::string PLUGIN_API_VERSION() {
 }
 
 static void onNewWindow(PHLWINDOW window) {
-    if (!window->m_X11DoesntWantBorders) {
-        if (std::ranges::any_of(window->m_windowDecorations, [](const auto& d) { return d->getDisplayName() == "Hyprbar"; }))
+    {
+        // 0.57 keeps decorations as shared pointers on the window's presentation,
+        // and the bar is now shared: the plugin API takes an SP.
+        //
+        // The old gate was `!window->m_X11DoesntWantBorders`. That field is gone in
+        // 0.57 and the backend's traits carry no border flag any more (the decision
+        // moved into the window's presentation), so the condition cannot be
+        // translated: every window that has no bar of ours gets one, which is what
+        // the pack wants on its own workspaces and what the tag gate then narrows.
+        const auto DECOS = HB::decorations(window);
+        if (std::ranges::any_of(DECOS, [](const auto& d) { return d && d->getDisplayName() == "Hyprbar"; }))
             return;
 
-        auto bar = makeUnique<CHyprBar>(window);
+        auto bar = makeShared<CHyprBar>(window);
         g_pGlobalState->bars.emplace_back(bar);
         bar->m_self = bar;
         HyprlandAPI::addWindowDecoration(PHANDLE, window, std::move(bar));
@@ -93,7 +107,7 @@ static void onUpdateWindowRules(PHLWINDOW window) {
         return;
 
     (*BARIT)->updateRules();
-    window->updateWindowDecos();
+    window->updateWindowData();
 }
 
 Hyprlang::CParseResult onNewButton(const char* K, const char* V) {
@@ -601,7 +615,7 @@ static int luaHoldUnderFullscreen(lua_State* L) {
 // nest in one tab. The titlebar stays — this only refuses the group. The same
 // list lives in hypr/x-mode/group.lua, which Lua checks before it asks here.
 static bool neverGroupClass(const PHLWINDOW& w) {
-    std::string cls = w->m_initialClass.empty() ? w->m_class : w->m_initialClass;
+    std::string cls = HB::initialAppID(w).empty() ? HB::appID(w) : HB::initialAppID(w);
     for (auto& c : cls)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return cls == "aquamarine" || cls == "hyprland";
@@ -618,7 +632,7 @@ static int luaGroupable(lua_State* L) {
         lua_pushboolean(L, false);
         return 1;
     }
-    if (neverGroupClass(w) || w->isX11OverrideRedirect() || w->isModal() || g_pXWaylandManager->shouldBeFloated(w)) {
+    if (neverGroupClass(w) || HB::overrideRedirect(w) || HB::modal(w) || HB::suggestsFloat(w)) {
         lua_pushboolean(L, false);
         return 1;
     }
@@ -677,8 +691,7 @@ static void applyXMode(bool on) {
     writeXModeState(on);
     if (g_pGlobalState->xModeEvent)
         (void)g_pGlobalState->xModeEvent->emit({on});
-    if (g_pEventManager)
-        g_pEventManager->postEvent(SHyprIPCEvent{.event = "xmode", .data = on ? "on" : "off"});
+        IPC::Socket2::sock()->postEvent({.event = "xmode", .data = on ? "on" : "off"});
 }
 
 static int luaXMode(lua_State* L) {
@@ -844,9 +857,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.xModeGroupMinWidth);
     HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.xModeGroupMinHeight);
 
-    if (Config::mgr()->type() == Config::CONFIG_LEGACY)
-        HyprlandAPI::addConfigKeyword(PHANDLE, "plugin:hyprbars:hyprbars-button", onNewButton, Hyprlang::SHandlerOptions{});
-    else {
+    // 0.57 has one config type. The legacy keyword path is gone with it.
+    {
         HyprlandAPI::addLuaFunction(PHANDLE, "hyprbars", "add_button", ::newLuaButton);
         HyprlandAPI::addLuaFunction(PHANDLE, "hyprbars", "clear_buttons", ::luaClearButtons);
         HyprlandAPI::addLuaFunction(PHANDLE, "hyprbars", "stash_omarchy", ::luaStashOmarchy);
@@ -891,7 +903,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
     // add deco to existing windows
     for (auto& w : Desktop::windowState()->windows()) {
-        if (w->isHidden() || !w->m_isMapped)
+        if (w->isHidden() || !HB::mapped(w))
             continue;
 
         onNewWindow(w);
@@ -902,6 +914,15 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     if (!readPersistedXMode())
         applyXMode(false);
 
+    // The name is "hyprbars", and that is not cosmetic: Omarchy's own layout toggle
+    // asks `hyprctl plugin list` for a plugin named exactly that before it decides
+    // whether a floating workspace needs a config restart
+    // (omarchy-hyprland-workspace-layout-toggle, "needs a reload to bring it in").
+    // Renaming this to x-mode-hyprbars made that check answer no, so every cycle
+    // onto floating reloaded the whole config -- which replays the mode files and
+    // put the workspace back to the default (xmode), so the next click of the cycle
+    // started from the wrong layout. Which plugin is ours is a question about the
+    // path it was loaded from, not about this string.
     return {"hyprbars", "A plugin to add title bars to windows.", "Vaxry", "1.0"};
 }
 
@@ -926,7 +947,9 @@ APICALL EXPORT void PLUGIN_EXIT() {
     for (auto& m : State::monitorState()->monitors())
         m->m_scheduledRecalc = true;
 
-    g_pHyprRenderer->m_renderPass.removeAllOfType("CBarPassElement");
+    // The pass belongs to the frame's context now, so there is no plugin-held pass
+    // to clean: an element added by this bar is released with the frame that drew
+    // it, and nothing of ours survives the unload.
 
     Desktop::Rule::windowEffects()->unregisterEffect(g_pGlobalState->barColorRuleIdx);
     Desktop::Rule::windowEffects()->unregisterEffect(g_pGlobalState->titleColorRuleIdx);

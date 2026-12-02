@@ -21,9 +21,7 @@ assert_eq "$(viewed_workspace)" 1 "the test starts on workspace 1"
 
 # The running column is in launch order (newest at the bottom), so the first
 # icon is the app opened first: foot.
-point="$(dock_icon_point foot)" || fail "no dock point for foot (column: '$(dock_order)')"
-read -r px py <<<"$point"
-pointer_click "$px" "$py" right
+dock_click_right foot || fail "no dock right click for foot (column: '$(dock_order)')"
 settle
 
 row="$(dock_menu_row_point "$MENU_CLASS" 2)" || fail "no menu row 2 for $MENU_CLASS (snapshot: '$(tr '\n' ';' <"$DOCK_RUNTIME/omarchy-x-mode.dock-menu" 2>/dev/null || true)')"

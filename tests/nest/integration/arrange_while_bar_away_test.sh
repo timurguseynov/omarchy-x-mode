@@ -43,8 +43,15 @@ nest_bar_start
 top="$(bar_top)"
 want=$((top + 8))
 half=$((mw / 2))
+# The pack's own view of the pass, on failure: whether the deal was still queued,
+# whether one had run at all, and the frame it would place against. Without it a
+# red line here says "no arrange" and nothing about which half -- the request that
+# never ran, or the run against a frame with no bar.
+arrange_state() {
+  nest_hyprctl repl 'local s = x_mode.layout.state(); return "pending=" .. tostring(s.pending) .. " frame_top=" .. tostring(s.frame and s.frame.top)' 2>&1 | tail -1
+}
 wait_until 8 '[ "$(visual_top foot)" -ge "$want" ]' \
-  || fail "the arrange never ran after the bar returned: $(win_geom foot), visual top $(visual_top foot), bar at $top"
+  || fail "the arrange never ran after the bar returned: $(win_geom foot), visual top $(visual_top foot), bar at $top; pack: $(arrange_state)"
 read -r _ ry rw _ _ <<<"$(win_geom foot)"
 assert_ge "$ry" "$want" "the arranged content is under the bar"
 assert_ge "$rw" $((half + 40)) "the lone group took the centred box"

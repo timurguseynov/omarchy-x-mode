@@ -20,7 +20,24 @@ if [[ -z ${HEADERS} ]]; then
   exit 1
 fi
 
+# What we build against, said out loud. The version inside headersRoot's
+# hyprland.pc is a label of the snapshot hyprpm took, not the ABI: this session
+# proves it -- the cache says 0.56.2 while the plugin it builds loads into
+# 0.57.2, in the nest and in the session. So a mismatch is a warning to read, not
+# a refusal: refusing here would have blocked the only header set the patched
+# hyprbars compiles against at all (the distribution's /usr/include/hyprland has
+# moved Window.hpp and no EventManager.hpp/KeybindManager.hpp).
+BUILT_AGAINST="$(PKG_CONFIG_PATH="${HEADERS}/share/pkgconfig" pkg-config --modversion hyprland 2>/dev/null || echo unknown)"
+RUNNING="$(hyprctl version 2>/dev/null | sed -n '1s/^Hyprland \([0-9.]*\).*/\1/p')"
 echo "==> building hyprbars"
+echo "    headers: $HEADERS ($BUILT_AGAINST)"
+[[ -n ${RUNNING:-} ]] && echo "    running: $RUNNING"
+if [[ -n ${RUNNING:-} && ${BUILT_AGAINST} != "${RUNNING}"* && ${BUILT_AGAINST} != unknown ]]; then
+  echo "    note: the header label ($BUILT_AGAINST) is not the running version ($RUNNING)." >&2
+  echo "          It is a snapshot label; the ABI is what decides, and the nest is" >&2
+  echo "          where a load is proven. If the plugin is refused at load, that is" >&2
+  echo "          the place to look, not this line." >&2
+fi
 make -C "$HERE" clean
 # -j: the Makefile has one object per source now, so the five translate units
 # compile side by side. JOBS overrides it for a machine that is busy already.

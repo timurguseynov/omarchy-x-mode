@@ -46,6 +46,22 @@ bash tests/async.sh run suite bash tests/run.sh
 bash tests/async.sh status suite
 ```
 
+Every finished run is also appended to a history outside the nest state
+(`~/.local/state/x-mode-tests/history.jsonl`, overridable with
+`X_MODE_TEST_HISTORY`), one line per run with the first-pass result of every
+scenario, so a failure the funnel re-ran and then passed is still visible:
+
+```sh
+bash tests/async.sh history     # runs, consecutive greens, quarantine
+bash tests/async.sh gate 2      # exit 0 only if the last two runs were green
+```
+
+`gate` is what makes "the suite does not fail on its own" checkable: one green run
+says it can pass, two in a row says it does not fail by itself. The quarantine
+lists every scenario that has ever failed and later passed, with how often — it is
+a report, never an exclusion: nothing is taken out of a run or out of the gate
+because it is on the list.
+
 The `run` records the command's actual exit in `<log>.exit` and atomically
 publishes `<log>.status`: the same text `status` prints, the exit, log path and
 `session:` stamp. `.pi/extensions/test-status.ts` records matching-session

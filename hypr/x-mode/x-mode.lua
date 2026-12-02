@@ -214,7 +214,20 @@ if not x_mode_wanted() then
   end)
   -- Keep the plugin around so the bar toggle still works after a reload.
   o.exec_on_start("hyprpm reload -n")
-  o.exec_on_start("sh -c 'd=\"$HOME/.local/share/hyprbars\"; hyprctl plugin unload \"$d/hyprbars.so\" >/dev/null 2>&1; hyprctl plugin list 2>/dev/null | grep -q hyprbars || hyprctl plugin load \"$d/x-mode-hyprbars.so\"'")
+  -- The guard asks the running compositor which *file* it has mapped, not what
+  -- Is *ours* loaded? The table alone answers "some hyprbars": Omarchy's fork
+  -- registers the same `hl.plugin.hyprbars`, without the pack's `x_mode` function,
+  -- so the table's existence said yes while our .so was not in at all -- and the
+  -- unload below then took her plugin out and loaded nothing. `x_mode` is the
+  -- discriminator. One command, after the parse: unload whatever carries the stock
+  -- name and load ours, only when ours is missing.
+  pcall(function()
+    local bars = hl.plugin and hl.plugin.hyprbars
+    if bars ~= nil and bars.x_mode ~= nil then
+      return
+    end
+    hl.exec_cmd("sh -c 'd=\"$HOME/.local/share/hyprbars\"; hyprctl plugin unload \"$d/hyprbars.so\" >/dev/null 2>&1; hyprctl plugin load \"$d/x-mode-hyprbars.so\"'")
+  end)
   pcall(function()
     hl.config({ plugin = { hyprbars = { enabled = false } } })
     if hl.plugin and hl.plugin.hyprbars and hl.plugin.hyprbars.x_mode then
@@ -506,7 +519,16 @@ end
 -- (install.sh loads it immediately too). Disable a stock hyprbars first so only
 -- one is active.
 o.exec_on_start("hyprpm reload -n")
-o.exec_on_start("sh -c 'hyprctl plugin unload \"$HOME/.local/share/hyprbars/hyprbars.so\" >/dev/null 2>&1; hyprctl plugin list 2>/dev/null | grep -q hyprbars || hyprctl plugin load \"$HOME/.local/share/hyprbars/x-mode-hyprbars.so\"'")
+-- Is ours loaded? `x_mode` is the discriminator: Omarchy's fork has the same table
+-- without it. Unload and load are one command, so a stock plugin cannot be taken out
+-- without ours going in; see the off path above.
+pcall(function()
+  local bars = hl.plugin and hl.plugin.hyprbars
+  if bars ~= nil and bars.x_mode ~= nil then
+    return
+  end
+  hl.exec_cmd("sh -c 'hyprctl plugin unload \"$HOME/.local/share/hyprbars/hyprbars.so\" >/dev/null 2>&1; hyprctl plugin load \"$HOME/.local/share/hyprbars/x-mode-hyprbars.so\"'")
+end)
 
 -- ---------------------------------------------------------------------------
 -- Snap + same-app grouping engine
@@ -2712,6 +2734,46 @@ local function refit_floats()
   end
 end
 
+-- Defined next to publish_active_mode far below; the monitor handlers above need the
+-- name now, and a local defined later would be a nil global at their call site.
+local apply_active_mode
+
+-- Where the windows were, across a monitor going away and back: 0.57 answers the last
+-- monitor disappearing with a headless FALLBACK output, and everything that lived on
+-- it lands on the returning monitor afterwards (see places.lua).
+local places = dofile(X_MODE_DIR .. "places.lua").new({
+  path = (os.getenv("XDG_RUNTIME_DIR") or "/tmp") .. "/omarchy-x-mode.places",
+  windows = function()
+    local list = {}
+    for _, w in ipairs(as_list(hl.get_windows())) do
+      local win = refresh_window(w) or w
+      list[#list + 1] = { address = tostring(win.address or ""), workspace = ws_id(win), mapped = win.mapped }
+    end
+    return list
+  end,
+  move = function(address, workspace)
+    hl.dispatch(hl.dsp.window.move({ workspace = tostring(workspace), follow = false, window = "address:" .. address }))
+  end,
+  resnap = function()
+    layout.resnap()
+  end,
+  write = function(path, text)
+    layout.write_atomic(path, text)
+  end,
+  read = function(path)
+    local f = io.open(path, "r")
+    if f == nil then
+      return nil
+    end
+    local text = f:read("*a")
+    f:close()
+    return text
+  end,
+  remove = function(path)
+    os.remove(path)
+  end,
+})
+
 local function schedule_refit()
   refit_floats()
   -- Arrange (CMonitor::moveTo) is scheduled after monitor.added/removed, so
@@ -2720,14 +2782,43 @@ local function schedule_refit()
 end
 
 hl.on("monitor.removed", function(_)
+  -- Before anything moves: what was where -- but only when nothing is left. That is
+  -- the case 0.57 answers with its headless FALLBACK output, and the only one where
+  -- workspaces collapse onto each other. With another monitor still up Hyprland
+  -- moves the *workspace* across and the windows keep their ids, so there is nothing
+  -- to remember and a restore would drag a window out of the place it kept (one
+  -- scenario: a window parked off-screen at -672 came back at 229).
+  local left = 0
+  for _ in ipairs(as_list(hl.get_monitors())) do
+    left = left + 1
+  end
+  if left == 0 then
+    places:remember()
+  end
   schedule_refit()
+  apply_active_mode()
   -- The reserved top (the bar) is per monitor: a monitor coming or going is a
   -- frame change for the windows that moved with it.
   layout.frame_changed()
 end)
-hl.on("monitor.added", function(_)
+hl.on("monitor.added", function(mon)
   schedule_refit()
   layout.frame_changed()
+  -- Not the headless output 0.57 raises when the last monitor goes: it is added
+  -- *before* the real monitor returns, and restoring then would spend the record on
+  -- a transition that has not happened yet -- the collapse follows when the real
+  -- monitor comes back, and the record would be gone.
+  if mon ~= nil and tostring(mon.name or "") == "FALLBACK" then
+    return
+  end
+  -- Put every window back on the workspace it was on when the monitor went.
+  places:restore()
+  -- The dock reads the published mode to decide whether to show itself, and a
+  -- monitor coming back (a screen switched off and on, a cable, a dock) does not
+  -- always come with a workspace.active: the line then keeps naming the workspace
+  -- and the mode of the moment the monitor went away -- one session showed
+  -- "11 dwindle" while the user sat on workspace 2, and the dock stayed hidden.
+  apply_active_mode()
 end)
 hl.on("monitor.layout_changed", function()
   schedule_refit()
@@ -3065,12 +3156,16 @@ publish_active_mode = function()
   -- Dock.qml took the second field for the mode, so the dock hid itself on every
   -- xmode workspace and looked crashed. Read the id either way, and write a number.
   local id = workspace and (tonumber(workspace.id) or tonumber(workspace.name))
-  local mode = "unknown"
-  if id ~= nil then
-    mode = modes.get(X_MODE_MODES, id) or "unknown"
-  elseif X_MODE_MODES.default ~= nil then
-    mode = X_MODE_MODES.default
+  if id == nil then
+    -- No workspace yet (the load path: nothing is focused when the config parses).
+    -- Publishing here writes the *default* mode under workspace 0, and the dock
+    -- believes it: with a dwindle default that line hid the dock on the xmode
+    -- workspace the session started on, until the first switch rewrote it -- "the
+    -- dock does not work" while `xmode current` said xmode. The dock treats a
+    -- missing file as "show", which is the truth while nothing is known.
+    return
   end
+  local mode = modes.get(X_MODE_MODES, id) or "unknown"
   -- Written on every switch, not only when the line changes: the file has other
   -- owners. The nest's own reset deletes it between scenarios ("a leftover would
   -- hide the dock"), and a cache here made the pack believe it had published a mode
@@ -3078,7 +3173,7 @@ publish_active_mode = function()
   layout.write_atomic(ACTIVE_MODE_PATH, string.format("%s %s\n", tostring(id or 0), mode))
 end
 
-local function apply_active_mode()
+apply_active_mode = function()
   publish_active_mode()
 end
 
